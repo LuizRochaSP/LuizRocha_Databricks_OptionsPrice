@@ -28,14 +28,18 @@ from ibov_barrier.produtos.mercado import (
 from ibov_barrier.produtos.rodada import (
     Rodada,
     SuperficieVol,
+    Vencimento,
     conferir_referencia,
     estado_ibov,
+    prazo_por_cobertura,
+    tempo_act365_b3,
     ultima_rodada_aprovada,
 )
 
 __all__ = [
     "BarreiraSimples", "CallSpread", "Carteira", "Composicao", "Curva", "CurvaDI", "CurvaPlana", "Digital",
     "EstadoMercado", "Fluxo", "Gregas", "MercadoAtivo", "MercadoCambio", "NoTouch", "Observacao", "OneTouch",
-    "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "black_scholes", "conferir_referencia",
-    "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "ultima_rodada_aprovada",
+    "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
+    "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
+    "tempo_act365_b3", "ultima_rodada_aprovada",
 ]

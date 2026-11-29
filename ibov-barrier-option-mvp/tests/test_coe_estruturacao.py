@@ -1,8 +1,9 @@
 """Testes da estruturação do notebook 12 (etapa A5 do plano) e da estrutura do notebook.
 
 - `estruturar`: a decomposição é a do A3, o solver é o do A4, as gregas são do COE final (o resolvido, quando há)
-  e somam as das pernas; o DV01 por vértice soma o paralelo; vols e avisos (prazo além da superfície e da curva,
-  vizinho mais próximo, margem inviável).
+  e somam as das pernas; o DV01 por vértice soma o paralelo; vols (cotada e do pricer, com a regra por
+  vencimento), cobertura da superfície e avisos (prazo além da superfície e da curva, vol fora dos strikes,
+  vencimentos descartados, margem inviável).
 - `texto` e `como_dict`: o relatório abre e fecha como os dos outros notebooks, e o JSON é serializável.
 - O notebook 12: compila, instala as bibliotecas na primeira célula (com o exchange-calendars do projeto) e
   reinicia o Python, no ambiente 6.
@@ -89,21 +90,41 @@ class TestEstruturar(unittest.TestCase):
         self.assertEqual([v.rotulo for v in est.vols], ["strike", "cap"])
         for v, nivel in zip(est.vols, (SPOT, 1.2 * SPOT)):
             self.assertAlmostEqual(v.nivel, nivel)
-            self.assertAlmostEqual(v.vol, superficie(nivel, 0.75), places=12)
-            self.assertEqual(v.regra, "linear")
+            self.assertAlmostEqual(v.vol, superficie.cotada(nivel, 0.75)[0], places=12)
+            self.assertAlmostEqual(v.vol_pricer, superficie(nivel, 0.75), places=12)
+            self.assertAlmostEqual(v.t_superficie, superficie.tempo_superficie(0.75), places=14)
+            self.assertEqual(v.regra, "interpolada")
         self.assertEqual(est.avisos, ())
 
-    def test_avisos_de_prazo_e_de_vizinho(self):
+    def test_avisos_de_prazo_e_de_strikes(self):
         alem = estruturar(_ts(vencimento=1.5), self.e, **CUSTOS)
-        self.assertTrue(any("último vencimento da superfície" in a for a in alem.avisos))
-        self.assertFalse(any(a.startswith("Vol do") for a in alem.avisos))  # já explicado pelo prazo
+        self.assertTrue(any("último vencimento da regra da vol (252 DU)" in a and "plana em T" in a
+                            for a in alem.avisos))
+        self.assertFalse(any(a.startswith("Vol do") for a in alem.avisos))  # strike e cap dentro dos strikes
         curva = estruturar(_ts(vencimento=600 / 252), self.e, **CUSTOS)
         self.assertTrue(any("último vértice DI (504 DU)" in a for a in curva.avisos))
         fora = estruturar(_ts(strike=0.6, cap=None, vencimento=0.5), self.e, **CUSTOS)
-        self.assertEqual(fora.vols[0].regra, "vizinho mais próximo")
-        self.assertTrue(any(a.startswith("Vol do strike (60%)") for a in fora.avisos))
+        self.assertEqual(fora.vols[0].regra, "fora dos strikes (vol plana em k)")
+        self.assertTrue(any(a.startswith("Vol do strike (nível de 60% do S0) fora dos strikes com dados") for a in fora.avisos))
         com_rodada = estruturar(_ts(), self.e, avisos=["rodada defasada"], **CUSTOS)
         self.assertEqual(com_rodada.avisos[0], "rodada defasada")
+
+    def test_cobertura_e_vencimentos_descartados(self):
+        est = estruturar(_ts(), self.e, **CUSTOS)
+        self.assertEqual([c["du"] for c in est.cobertura], [25, 63, 126, 252])
+        self.assertTrue(all(c["cobre_strike"] and c["cobre_cap"] for c in est.cobertura))
+        self.assertEqual(est.prazo_cobertura, 252)
+        self.assertEqual(est.min_pontos, 3)
+        estreita = estruturar(_ts(cap=1.0), self.e, **CUSTOS)  # cap de 100%: k acima do último strike
+        self.assertIsNone(estreita.prazo_cobertura)
+        self.assertTrue(any(a.startswith("Vol do cap (nível de 200% do S0) fora dos strikes") for a in estreita.avisos))
+        objetos = dict(self.rodada.objetos)
+        sup = objetos["surface_data"]
+        objetos["surface_data"] = sup.loc[(sup["tenor_bd"] != 252) | (sup["log_moneyness"] == sup["log_moneyness"].min())]
+        com_descarte = estruturar(_ts(), estado_ibov(objetos, spread_emissor_bp=100.0), **CUSTOS)
+        self.assertIn("Vencimentos com menos de 3 pontos ficam fora da regra da vol: 252 DU (1 ponto).",
+                      com_descarte.avisos)
+        self.assertEqual([c["entra"] for c in com_descarte.cobertura], [True, True, True, False])
 
     def test_parametro_e_margem_juntos(self):
         with self.assertRaises(ValueError):
@@ -118,6 +139,8 @@ class TestEstruturar(unittest.TestCase):
         self.assertEqual(linhas[0], "RELATÓRIO COE ESTRUTURAÇÃO | 2026-11-26 15:30 (Brasília)")
         self.assertEqual(linhas[-1], "FIM DO RELATÓRIO")
         for trecho in ("Rodada: VALIDATION_superficieVol_20261124_190000.json", "spread do emissor 100 bp",
+                       "Vol cotada: strike 100%", "Vol no pricer (prazo em DU", "Cobertura da superfície",
+                       " 252 DU |  13 pontos | strikes ", "Vencimento mais longo que cobre strike e cap: 252 DU",
                        "Preço de emissão", "Título (proteção)", "Margem", "Solver: cap para margem de 2,5%",
                        "Termsheet resolvido:", "Delta:", "CS01", "Theta:", "Avisos:", "(nenhum)"):
             self.assertIn(trecho, texto)
@@ -130,7 +153,12 @@ class TestEstruturar(unittest.TestCase):
         self.assertEqual(dados["solver"]["situacao"], "resolvido")
         self.assertAlmostEqual(dados["decomposicao_final"]["margem_pct"], 0.02, places=10)
         self.assertEqual(set(dados["gregas"]), {"COE", "Título", "Opções"})
-        self.assertEqual(dados["market_date"], "2026-11-24")
+        self.assertEqual(dados["market_date"], "2025-11-24")
+        self.assertEqual(dados["schema_version"], 2)
+        self.assertEqual(dados["superficie"]["prazo_por_cobertura_du"], 252)
+        self.assertEqual(len(dados["superficie"]["vencimentos"]), 4)
+        self.assertEqual(set(dados["mercado"]["vols"][0]), {"rotulo", "nivel", "fracao", "vol", "regra", "vol_pricer",
+                                                            "t_superficie"})
 
     def test_mercado_plano_sem_superficie_nem_vertices(self):
         e = EstadoMercado(ativos={"IBOV": MercadoAtivo(spot=SPOT, vol=0.22, dividendos=0.03)},
@@ -138,6 +166,8 @@ class TestEstruturar(unittest.TestCase):
         est = estruturar(_ts(), e, **CUSTOS)
         self.assertEqual(est.dv01_vertices, {})
         self.assertEqual({v.regra for v in est.vols}, {"plana"})
+        self.assertEqual(est.cobertura, ())
+        self.assertIsNone(est.prazo_cobertura)
         self.assertIn("FIM DO RELATÓRIO", est.texto())
 
 
@@ -155,6 +185,12 @@ class TestNotebook12(unittest.TestCase):
         for lib in ('"exchange-calendars==4.13.2"', '"lxml>=6.0"', "scipy", "numpy", "pandas"):
             self.assertIn(lib, celulas[1])
         self.assertEqual(celulas[2].strip(), "dbutils.library.restartPython()")
+
+    def test_conferencia_e_cobertura(self):
+        self.assertIn('"vol no strike (regra do 01)": 1e-3', self.fonte)
+        self.assertIn("superficie.cobertura()", self.fonte)
+        self.assertIn("prazo_por_cobertura(superficie, niveis_termsheet)", self.fonte)
+        self.assertIn('"schema_version": 2', self.fonte)
 
     def test_relatorio_e_gravacao_atomica(self):
         self.assertIn("gravar_atomico(", self.fonte)

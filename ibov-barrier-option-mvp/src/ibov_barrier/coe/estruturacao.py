@@ -9,8 +9,12 @@
   do extremo mais próximo, com a mensagem do solver).
 - As gregas iniciais do COE final (o resolvido, se houver; senão o digitado), por perna, e o DV01 por vértice.
   Sinal do investidor: o emissor está vendido no COE.
-- A vol lida em cada nível do pacote (strike e cap), com a regra da superfície.
-- Avisos: prazo além da superfície ou do último vértice DI, vol pelo vizinho mais próximo, margem fora do alcance.
+- A vol lida em cada nível do pacote (strike e cap), com a regra da superfície: a vol cotada (ACT/365 no IBOV), a
+  do pricer (reescalada para o prazo em DU/252) e a regra (interpolada, fora dos strikes, fora dos vencimentos).
+- A cobertura da superfície: por vencimento, os pontos, a faixa de strikes com dados e se ela cobre o strike e o
+  cap; e o prazo pela regra da cobertura (o vencimento mais longo que cobre os dois).
+- Avisos: prazo além da superfície ou do último vértice DI, vol fora dos strikes com dados, vencimentos descartados
+  por falta de pontos, margem fora do alcance.
 
 `texto()` é o relatório para enviar; `como_dict()` é o JSON que o notebook grava.
 """
@@ -27,7 +31,7 @@ from ibov_barrier.coe.titulo import percentual_cdi_de_spread
 from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas
 from ibov_barrier.produtos.mercado import EstadoMercado
 
-SCHEMA_ESTRUTURACAO = 1
+SCHEMA_ESTRUTURACAO = 2  # 2 (A6): vol cotada e do pricer, regra por vencimento, cobertura
 
 
 def _br(x: float, casas: int = 2) -> str:
@@ -41,13 +45,21 @@ def _brl(x: float) -> str:
 
 @dataclass(frozen=True)
 class NivelVol:
-    """Vol lida num nível do pacote de opções."""
+    """Vol lida num nível do pacote de opções.
+
+    - `vol`: a vol cotada na superfície (por ano ACT/365 no IBOV), com o choque de vol do estado.
+    - `vol_pricer`: a vol que o pricer usa, no prazo do ativo (DU/252): mesma variância total.
+    - `regra`: "interpolada", "fora dos strikes (vol plana em k)", "... (vol plana em T)" ou "plana" (vol número).
+    - `t_superficie`: o T da superfície em que a vol foi lida.
+    """
 
     rotulo: str
     nivel: float
     fracao: float     # do nível inicial
     vol: float
-    regra: str        # "linear", "vizinho mais próximo" ou "plana"
+    regra: str
+    vol_pricer: float
+    t_superficie: float
 
 
 @dataclass(frozen=True)
@@ -64,6 +76,9 @@ class Estruturacao:
     avisos: tuple[str, ...]
     spot: float
     data_mercado: date | None
+    cobertura: tuple[dict, ...] = ()
+    prazo_cobertura: int | None = None
+    min_pontos: int | None = None
 
     @property
     def termsheet_final(self) -> TermsheetBase:
@@ -98,6 +113,9 @@ class Estruturacao:
             "decomposicao_final": self.decomposicao_final.como_dict(),
             "gregas": {perna: g.como_dict() for perna, g in self.gregas.items()},
             "dv01_por_vertice": {str(int(du)): v for du, v in self.dv01_vertices.items()},
+            "superficie": {"regra": "por vencimento: linear em k, plana além dos strikes; variância total linear em T",
+                           "min_pontos": self.min_pontos, "prazo_por_cobertura_du": self.prazo_cobertura,
+                           "vencimentos": [dict(linha) for linha in self.cobertura]},
             "avisos": list(self.avisos),
         }
 
@@ -121,8 +139,22 @@ class Estruturacao:
                       f"emissor {spread} bp{cdi}, informado à mão (decisão 2 da seção 8) | "
                       f"taxa do emissor {_pct(d.taxa_emissor)} a.a.")
         if self.vols:
-            linhas.append("Vol: " + " | ".join(f"{v.rotulo} {_pct(v.fracao)} ({_br(v.nivel)}) {_pct(v.vol)}, {v.regra}"
-                                               for v in self.vols))
+            linhas.append("Vol cotada: " + " | ".join(
+                f"{v.rotulo} {_pct(v.fracao)} ({_br(v.nivel)}) {_pct(v.vol)}, {v.regra}" for v in self.vols))
+            linhas.append(f"Vol no pricer (prazo em DU, mesma variância total; T da superfície "
+                          f"{_br(self.vols[0].t_superficie, 4)}): "
+                          + " | ".join(f"{v.rotulo} {_pct(v.vol_pricer)}" for v in self.vols))
+        if self.cobertura:
+            rotulos = [v.rotulo for v in self.vols]
+            linhas.append(f"Cobertura da superfície (vencimentos com pelo menos {self.min_pontos} pontos entram "
+                          f"na regra):")
+            for c in self.cobertura:
+                cobre = ", ".join(f"{r} {'sim' if c.get(f'cobre_{r}') else 'não'}" for r in rotulos)
+                entra = "" if c["entra"] else " | fora da regra"
+                linhas.append(f"  {c['du']:>4} DU | {c['pontos']:>3} pontos | strikes {_pct(c['strike_min_pct'])} a "
+                              f"{_pct(c['strike_max_pct'])} do spot | {cobre}{entra}")
+            prazo = "nenhum" if self.prazo_cobertura is None else f"{self.prazo_cobertura} DU"
+            linhas.append(f"  Vencimento mais longo que cobre {' e '.join(rotulos)}: {prazo}")
         c = self.custos
         linhas.append(f"Custos (% do nominal): distribuição {_pct(c['custo_distribuicao'])}, operacional "
                       f"{_pct(c['custo_operacional'])}, reservas {_pct(c['reservas'])}; preço de emissão "
@@ -167,39 +199,55 @@ class Estruturacao:
 
 # --------------------------------------------------------------------------------------------- montagem
 
-def _vols(ts: TermsheetBase, estado: EstadoMercado) -> tuple[NivelVol, ...]:
-    mercado = estado.ativo(ts.ativo)
-    niveis = []
+def _niveis(ts: TermsheetBase) -> dict[str, float]:
+    """Os níveis do pacote de opções com strike: {"strike": ..., "cap": ...} (o cap só quando há)."""
+    niveis = {}
     for rotulo, atributo in (("strike", "nivel_strike"), ("cap", "nivel_cap")):
         nivel = getattr(ts, atributo, None)
-        if nivel is None:
-            continue
-        if hasattr(mercado.vol, "com_regra"):
-            vol, regra = mercado.vol.com_regra(nivel, ts.vencimento)
+        if nivel is not None:
+            niveis[rotulo] = float(nivel)
+    return niveis
+
+
+def _vols(ts: TermsheetBase, estado: EstadoMercado) -> tuple[NivelVol, ...]:
+    mercado = estado.ativo(ts.ativo)
+    saida = []
+    for rotulo, nivel in _niveis(ts).items():
+        vol_pricer = float(mercado.vol_em(nivel, ts.vencimento))
+        if hasattr(mercado.vol, "cotada"):
+            t = mercado.vol.tempo_superficie(ts.vencimento)
+            vol, regra = mercado.vol.cotada(nivel, ts.vencimento, t_sup=t)
             vol += float(mercado.choque_vol)
         else:
-            vol, regra = float(mercado.vol_em(nivel, ts.vencimento)), "plana"
-        niveis.append(NivelVol(rotulo, float(nivel), float(nivel) / ts.nivel_inicial, float(vol), regra))
-    return tuple(niveis)
+            t, vol, regra = ts.vencimento, vol_pricer, "plana"
+        saida.append(NivelVol(rotulo, nivel, nivel / ts.nivel_inicial, float(vol), regra, vol_pricer, float(t)))
+    return tuple(saida)
 
 
 def _avisos(ts: TermsheetBase, estado: EstadoMercado, vols, solucao) -> list[str]:
     avisos = []
     superficie = estado.ativo(ts.ativo).vol
+    avisos += list(getattr(superficie, "avisos", ()))
+    descartados = getattr(superficie, "descartados", ())
+    if descartados:
+        avisos.append(f"Vencimentos com menos de {superficie.min_pontos} pontos ficam fora da regra da vol: "
+                      + ", ".join(f"{v.dias_uteis} DU ({v.pontos} ponto{'s' if v.pontos > 1 else ''})"
+                                  for v in descartados) + ".")
     alem_da_superficie = hasattr(superficie, "prazo_maximo") and ts.vencimento > superficie.prazo_maximo + 1e-12
     if alem_da_superficie:
-        avisos.append(f"O prazo do COE ({_br(ts.vencimento, 2)} ano) passa do último vencimento da superfície "
-                      f"({_br(superficie.prazo_maximo, 2)} ano): a vol sai do vizinho mais próximo, sem estrutura a "
-                      f"termo (reserva de modelo na etapa C5).")
+        ultimo = superficie.vencimentos[-1].dias_uteis if hasattr(superficie, "vencimentos") else None
+        onde = f"{ultimo} DU" if ultimo is not None else f"{_br(superficie.prazo_maximo, 2)} ano"
+        avisos.append(f"O prazo do COE ({ts.dias_uteis} DU) passa do último vencimento da regra da vol ({onde}): "
+                      f"a vol fica plana em T a partir dele, sem estrutura a termo (reserva de modelo na etapa C5).")
     curva = estado.curva(ts.moeda)
     vertices = getattr(curva, "vertices", ())
     if vertices and ts.dias_uteis > max(vertices):
         avisos.append(f"O prazo do COE ({ts.dias_uteis} DU) passa do último vértice DI ({int(max(vertices))} DU): a "
                       f"taxa segue o forward do último segmento.")
     for v in vols:
-        if v.regra == "vizinho mais próximo" and not alem_da_superficie:
-            avisos.append(f"Vol do {v.rotulo} ({_pct(v.fracao)}) pelo vizinho mais próximo: o ponto cai fora do casco "
-                          f"dos dados da superfície.")
+        if "fora dos strikes" in v.regra:
+            avisos.append(f"Vol do {v.rotulo} (nível de {_pct(v.fracao)} do S0) fora dos strikes com dados: plana "
+                          f"em k a partir do strike mais próximo do vencimento.")
     if solucao is not None and not solucao.viavel:
         avisos.append(f"Solver: {solucao.mensagem}")
     return avisos
@@ -238,7 +286,17 @@ def estruturar(termsheet: TermsheetBase, estado: EstadoMercado, *, preco_emissao
     except ValueError:
         cdi = None
     vols = _vols(final, estado)
+    superficie = estado.ativo(termsheet.ativo).vol
+    cobertura, prazo_cobertura, min_pontos = (), None, None
+    if hasattr(superficie, "cobertura"):
+        from ibov_barrier.produtos.rodada import prazo_por_cobertura
+
+        niveis = _niveis(final)
+        cobertura = tuple(superficie.cobertura(niveis))
+        prazo_cobertura = prazo_por_cobertura(superficie, list(niveis.values()))
+        min_pontos = int(superficie.min_pontos)
     return Estruturacao(termsheet=termsheet, decomposicao=decomposicao, solucao=solucao, custos=custos,
                         gregas=gregas_pernas, dv01_vertices=vertices, vols=vols, taxa_pre=taxa_pre,
                         percentual_cdi=cdi, avisos=tuple(list(avisos) + _avisos(final, estado, vols, solucao)),
-                        spot=float(estado.ativo(termsheet.ativo).spot), data_mercado=estado.data)
+                        spot=float(estado.ativo(termsheet.ativo).spot), data_mercado=estado.data,
+                        cobertura=cobertura, prazo_cobertura=prazo_cobertura, min_pontos=min_pontos)

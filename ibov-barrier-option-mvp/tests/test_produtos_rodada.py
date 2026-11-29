@@ -3,10 +3,16 @@
 - A rodada: a validação aprovada mais recente, com as exigências do notebook 03 (schema, FAIL = 0, decisão,
   SHA-256 do RESULTS, data de mercado igual nos dois arquivos); evidências não aprovadas são puladas, e falhas
   de integridade param.
-- O estado: r(T) flat-forward nos vértices da curva DI, q(T) linear em DU, vol linear em (ln(K/F), T) com vizinho
-  mais próximo fora do casco (a regra do 01, conferida contra o `griddata`), superfície sticky strike.
+- O estado: r(T) flat-forward nos vértices da curva DI, q(T) linear em DU, superfície sticky strike.
+- A superfície (regra do A6): o fixture imita o 01, com vencimentos em sessões da B3, `tenor_bd` em DU e T em
+  ACT/365. A conversão DU -> ACT/365 pelo calendário reproduz o T de cada vencimento; a vol por vencimento (linear
+  em k, plana além dos strikes, variância total linear em T) bate com a conta à mão; a vol do pricer tem a
+  variância total do ACT/365; a regra do 01 (`regra_01`) continua igual ao `griddata`.
+- Cobertura e prazo pela cobertura; vencimentos com poucos pontos ficam fora.
+- Regressão do A6: numa superfície com a forma da rodada de 24/11, a regra do 01 deixa a margem não monotônica no
+  cap, e a regra nova não.
 - De ponta a ponta: o call spread do COE sobre o estado bate com Black-Scholes escrito no teste, com a vol de
-  cada strike lida da superfície.
+  cada strike calculada à mão.
 """
 from __future__ import annotations
 
@@ -16,6 +22,7 @@ import json
 import math
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -27,21 +34,29 @@ if HAS_DEPS:
     from scipy.interpolate import griddata
     from scipy.stats import norm
 
-    from ibov_barrier.coe import COE, Participacao
-    from ibov_barrier.produtos import gregas
+    from ibov_barrier.coe import COE, Participacao, resolver
+    from ibov_barrier.di_curve.conventions import add_business_days, business_days
+    from ibov_barrier.produtos import CurvaPlana, EstadoMercado, MercadoAtivo, gregas
     from ibov_barrier.produtos.rodada import (
+        REGRA_ANTES_DO_PRIMEIRO,
+        REGRA_DEPOIS_DO_ULTIMO,
+        REGRA_FORA_DOS_STRIKES,
+        REGRA_INTERPOLADA,
         SuperficieVol,
         conferir_referencia,
         estado_ibov,
+        prazo_por_cobertura,
+        tempo_act365_b3,
         ultima_rodada_aprovada,
     )
     from ibov_barrier.results_bundle import write_bundle
 
 SPOT = 160_000.0
+DATA_MERCADO = date(2025, 11, 24)  # +252 DU fica dentro do calendário publicado da B3 (vai até hoje + 1 ano)
 TENORES = np.array([21.0, 63.0, 126.0, 252.0, 504.0])
 R_CONT = np.array([0.1420, 0.1400, 0.1370, 0.1330, 0.1300])
 Q_CONT = np.array([0.030, 0.025, 0.022, 0.020, 0.019])
-T_SUP = [0.1, 0.25, 0.5, 1.0]
+DU_SUP = [25, 63, 126, 252]
 K_SUP = np.linspace(-0.35, 0.25, 13)
 
 
@@ -57,18 +72,34 @@ def _q(du: float) -> float:
     return float(np.interp(du, TENORES, Q_CONT))
 
 
+def _vol_fixture(k: float, t: float) -> float:
+    return 0.21 - 0.20 * k + 0.10 * k * k + 0.01 * t
+
+
+def _vencimentos() -> list[tuple[int, float]]:
+    """(DU, T ACT/365) de cada vencimento do fixture: a sessão de número DU depois da data de mercado, como no 01."""
+    saida = []
+    for du in DU_SUP:
+        d = add_business_days(DATA_MERCADO, du)
+        assert business_days(DATA_MERCADO, d) == du
+        saida.append((du, (d - DATA_MERCADO).days / 365.0))
+    return saida
+
+
 def _superficie() -> pd.DataFrame:
+    """surface_data como o 01 grava: T em ACT/365, tenor_bd em DU, F com r e q no DU e o T ACT/365."""
     linhas = []
-    for t in T_SUP:
-        f = SPOT * math.exp((_r_flat_forward(t * 252) - _q(t * 252)) * t)
+    for du, t in _vencimentos():
+        f = SPOT * math.exp((_r_flat_forward(du) - _q(du)) * t)
         for k in K_SUP:
-            linhas.append({"T": t, "log_moneyness": k, "strike": f * math.exp(k),
-                           "implied_vol": 0.21 - 0.20 * k + 0.10 * k * k + 0.01 * t})
+            linhas.append({"T": t, "tenor_bd": du, "log_moneyness": k, "strike": f * math.exp(k),
+                           "forward": f, "implied_vol": _vol_fixture(k, t)})
     return pd.DataFrame(linhas)
 
 
 def _vol_01(strike: float, t: float) -> float:
-    """A regra do notebook 01: griddata linear em (ln(K/F), T) e nearest fora do casco."""
+    """A regra do notebook 01 no contrato de referência: griddata linear em (ln(K/F), T) e nearest fora do casco,
+    com t usado como DU/252 no r e no q e como T da superfície."""
     sup = _superficie()
     pts, vals = sup[["log_moneyness", "T"]].to_numpy(), sup["implied_vol"].to_numpy()
     k = math.log(strike / (SPOT * math.exp((_r_flat_forward(t * 252) - _q(t * 252)) * t)))
@@ -76,7 +107,21 @@ def _vol_01(strike: float, t: float) -> float:
     return float(v if np.isfinite(v) else griddata(pts, vals, np.array([[k, t]]), method="nearest")[0])
 
 
-def _metadata(market_date="2026-11-24", schema=2) -> dict:
+def _vol_a_mao(strike: float, prazo: float) -> tuple[float, float]:
+    """(vol cotada, T ACT/365) pela regra por vencimento, escrita à mão sobre o fixture (prazo dentro da superfície)."""
+    venc = _vencimentos()
+    du = prazo * 252
+    t = tempo_act365_b3(DATA_MERCADO)(prazo)
+    k = math.log(strike / (SPOT * math.exp((_r_flat_forward(du) - _q(du)) * t)))
+    i = next(j for j in range(1, len(venc)) if venc[j][1] >= t)
+    (_, ta), (_, tb) = venc[i - 1], venc[i]
+    sa = float(np.interp(k, K_SUP, [_vol_fixture(x, ta) for x in K_SUP]))
+    sb = float(np.interp(k, K_SUP, [_vol_fixture(x, tb) for x in K_SUP]))
+    w = sa * sa * ta + (sb * sb * tb - sa * sa * ta) * (t - ta) / (tb - ta)
+    return math.sqrt(w / t), t
+
+
+def _metadata(market_date=DATA_MERCADO.isoformat(), schema=2) -> dict:
     t, k = 0.5, 0.95 * SPOT
     return {"schema_version": schema, "market_date": market_date, "spot": SPOT, "target_strike": k,
             "target_maturity": t, "target_r": _r_flat_forward(126.0), "target_q": _q(126.0),
@@ -88,7 +133,7 @@ def _curva() -> pd.DataFrame:
 
 
 def _gravar_rodada(pasta: Path, carimbo: str, *, decisao="APROVADO", fail=0, schema=2, data_validacao=None,
-                   market_date="2026-11-24", sha=None) -> Path:
+                   market_date=DATA_MERCADO.isoformat(), sha=None) -> Path:
     results = pasta / f"RESULTS_superficieVol_{carimbo}.csv"
     write_bundle(results, {"metadata": _metadata(market_date, schema), "curve": _curva(),
                            "surface_data": _superficie()})
@@ -124,7 +169,7 @@ class TestRodadaAprovada(unittest.TestCase):
         self.assertEqual(rodada.decisao, "APROVADO COM RESSALVAS")
         self.assertEqual(rodada.warn_count, 2)
         self.assertEqual(len(rodada.ressalvas), 1)
-        self.assertEqual(rodada.data_mercado.isoformat(), "2026-11-24")
+        self.assertEqual(rodada.data_mercado.isoformat(), "2025-11-24")
         self.assertEqual(rodada.sha256, hashlib.sha256(rodada.results_path.read_bytes()).hexdigest())
         self.assertEqual(set(rodada.proveniencia()), {"validation_file", "results_file", "results_sha256",
                                                       "market_date", "validation_decision",
@@ -155,7 +200,7 @@ class TestRodadaAprovada(unittest.TestCase):
     def test_falhas_de_integridade_param(self):
         casos = {
             "SHA-256": dict(sha="0" * 64),
-            "Data de mercado divergente": dict(data_validacao="2026-11-21"),
+            "Data de mercado divergente": dict(data_validacao="2025-11-21"),
             "schema_version": dict(schema=1),
         }
         for mensagem, campos in casos.items():
@@ -199,16 +244,79 @@ class TestEstadoIbov(unittest.TestCase):
         for du in (10.0, 100.0, 400.0, 900.0):
             self.assertAlmostEqual(self.e.ativo("IBOV").dividendos_em(du / 252), _q(du), places=14)
 
-    def test_vol_pela_regra_do_notebook_01(self):
+    def test_conversao_act365_pelo_calendario_da_b3(self):
         superficie = self.e.ativo("IBOV").vol
         self.assertIsInstance(superficie, SuperficieVol)
+        for du, t in _vencimentos():  # o T de cada vencimento do 01, exato
+            self.assertAlmostEqual(superficie.tempo_superficie(du / 252), t, places=14)
+        converter = tempo_act365_b3(DATA_MERCADO)
+        for du in (1, 21, 100, 300, 600):  # 600 DU passa do fim do calendário publicado: dias de semana
+            d = DATA_MERCADO + timedelta(days=round(converter(du / 252) * 365))
+            self.assertEqual(business_days(DATA_MERCADO, d), du)
+            self.assertLess(d.weekday(), 5)
+        self.assertAlmostEqual(converter(100.5 / 252), 0.5 * (converter(100 / 252) + converter(101 / 252)), places=14)
+        self.assertEqual(converter(0.0), 0.0)
+        self.assertEqual(superficie.avisos, ())
+        self.assertEqual([v.dias_uteis for v in superficie.vencimentos], DU_SUP)
+        self.assertEqual((superficie.prazo_minimo, superficie.prazo_maximo), (25 / 252, 1.0))
+
+    def test_vol_por_vencimento(self):
+        # 9 casas: o bundle grava T e vol com 10 algarismos (to_json), como no RESULTS real.
+        superficie = self.e.ativo("IBOV").vol
+        venc = _vencimentos()
+        du, t = venc[1]
+        prazo = du / 252
+        f = superficie.forward(prazo)
+        self.assertAlmostEqual(f, SPOT * math.exp((_r_flat_forward(du) - _q(du)) * t), places=8)
+        # Num vencimento: o ponto com dado e a interpolação linear em k entre dois strikes.
+        for k, esperado in ((K_SUP[4], _vol_fixture(K_SUP[4], t)),
+                            (0.5 * (K_SUP[4] + K_SUP[5]), 0.5 * (_vol_fixture(K_SUP[4], t) + _vol_fixture(K_SUP[5], t)))):
+            vol, regra = superficie.cotada(f * math.exp(k), prazo)
+            self.assertAlmostEqual(vol, esperado, places=9)
+            self.assertEqual(regra, REGRA_INTERPOLADA)
+        # Além dos strikes: plana no último strike do vencimento.
+        vol, regra = superficie.cotada(f * math.exp(0.6), prazo)
+        self.assertAlmostEqual(vol, _vol_fixture(K_SUP[-1], t), places=9)
+        self.assertEqual(regra, REGRA_FORA_DOS_STRIKES)
+        # Entre vencimentos: variância total linear em T (conta à mão).
+        for strike, prazo in ((150_000.0, 0.75), (185_000.0, 0.3), (160_000.0, 150 / 252)):
+            with self.subTest(strike=strike, prazo=prazo):
+                esperado, _ = _vol_a_mao(strike, prazo)
+                vol, regra = superficie.cotada(strike, prazo)
+                self.assertAlmostEqual(vol, esperado, places=9)
+                self.assertEqual(regra, REGRA_INTERPOLADA)
+        # Antes do primeiro e depois do último vencimento: plana em T.
+        _, regra = superficie.cotada(SPOT, 5 / 252)
+        self.assertEqual(regra, REGRA_ANTES_DO_PRIMEIRO)
+        vol, regra = superficie.cotada(SPOT, 2.0)
+        t_longo = superficie.tempo_superficie(2.0)
+        k = math.log(SPOT / superficie.forward(2.0))
+        self.assertAlmostEqual(vol, float(np.interp(k, K_SUP, [_vol_fixture(x, venc[-1][1]) for x in K_SUP])),
+                               places=9)
+        self.assertGreater(t_longo, venc[-1][1])
+        self.assertEqual(regra, REGRA_DEPOIS_DO_ULTIMO)
+        _, regra = superficie.cotada(0.3 * SPOT, 2.0)
+        self.assertEqual(regra, f"{REGRA_FORA_DOS_STRIKES}; {REGRA_DEPOIS_DO_ULTIMO}")
+
+    def test_vol_do_pricer_tem_a_variancia_total_act365(self):
+        mercado = self.e.ativo("IBOV")
+        for strike, prazo in ((150_000.0, 0.75), (200_000.0, 0.4), (SPOT, 2.0)):
+            with self.subTest(strike=strike, prazo=prazo):
+                cotada, _ = mercado.vol.cotada(strike, prazo)
+                t = mercado.vol.tempo_superficie(prazo)
+                pricer = float(mercado.vol_em(strike, prazo))
+                self.assertAlmostEqual(pricer * pricer * prazo, cotada * cotada * t, places=14)
+                self.assertNotAlmostEqual(pricer, cotada, places=6)
+
+    def test_regra_01_continua_igual_ao_griddata(self):
+        superficie = self.e.ativo("IBOV").vol
         for strike, t, regra in ((150_000.0, 0.3, "linear"), (180_000.0, 0.8, "linear"),
                                  (90_000.0, 0.5, "vizinho mais próximo"), (165_000.0, 1.5, "vizinho mais próximo")):
             with self.subTest(strike=strike, t=t):
-                vol, obtida = superficie.com_regra(strike, t)
-                self.assertAlmostEqual(vol, _vol_01(strike, t), places=12)
+                vol, obtida = superficie.regra_01(strike, t, t_sup=t)
+                # 9 casas: o bundle grava os números com 10 algarismos (to_json), como no RESULTS real.
+                self.assertAlmostEqual(vol, _vol_01(strike, t), places=9)
                 self.assertEqual(obtida, regra)
-        self.assertEqual((superficie.prazo_minimo, superficie.prazo_maximo), (0.1, 1.0))
 
     def test_sticky_strike(self):
         chocado = self.e.com_spot("IBOV", 1.05 * SPOT)
@@ -216,13 +324,18 @@ class TestEstadoIbov(unittest.TestCase):
 
     def test_conferencia_com_o_01(self):
         linhas = {l["grandeza"]: l for l in conferir_referencia(self.e, self.rodada.metadata)}
-        self.assertEqual(set(linhas), {"r(T)", "q(T)", "vol no strike"})
-        for linha in linhas.values():
-            self.assertAlmostEqual(linha["diferenca"], 0.0, places=12)
+        self.assertEqual(set(linhas), {"r(T)", "q(T)", "vol no strike (regra do 01)", "vol no strike (regra do COE)"})
+        for grandeza in ("r(T)", "q(T)", "vol no strike (regra do 01)"):
+            self.assertAlmostEqual(linhas[grandeza]["diferenca"], 0.0, places=9)
+        coe = linhas["vol no strike (regra do COE)"]
+        superficie = self.e.ativo("IBOV").vol
+        self.assertAlmostEqual(coe["reconstruido"], superficie.cotada(0.95 * SPOT, 0.5, t_sup=0.5)[0], places=14)
+        self.assertAlmostEqual(coe["diferenca"], coe["reconstruido"] - linhas["vol no strike (regra do 01)"]["notebook_01"],
+                               places=14)
 
     def test_spread_e_data(self):
         self.assertEqual(float(self.e.spread_emissor_bp), 120.0)
-        self.assertEqual(self.e.data.isoformat(), "2026-11-24")
+        self.assertEqual(self.e.data.isoformat(), "2025-11-24")
 
     def test_call_spread_do_coe_com_a_vol_de_cada_strike(self):
         ts = Participacao(ativo="IBOV", nivel_inicial=SPOT, vencimento=0.75, nominal=1_000_000.0,
@@ -231,8 +344,13 @@ class TestEstadoIbov(unittest.TestCase):
         t = 0.75
         r, q = _r_flat_forward(t * 252), _q(t * 252)
         k1, k2 = SPOT, 1.2 * SPOT
-        esperado = ts.quantidade * (_bs_call(SPOT, k1, t, r, q, _vol_01(k1, t))
-                                    - _bs_call(SPOT, k2, t, r, q, _vol_01(k2, t)))
+
+        def vol_pricer(strike):
+            cotada, t_act = _vol_a_mao(strike, t)
+            return cotada * math.sqrt(t_act / t)
+
+        esperado = ts.quantidade * (_bs_call(SPOT, k1, t, r, q, vol_pricer(k1))
+                                    - _bs_call(SPOT, k2, t, r, q, vol_pricer(k2)))
         self.assertAlmostEqual(float(coe.opcoes().valor(self.e)), esperado, delta=1e-6)
         d = coe.decompor(self.e, custo_distribuicao=0.03)
         self.assertAlmostEqual(d.opcoes, esperado, delta=1e-6)
@@ -250,6 +368,114 @@ class TestEstadoIbov(unittest.TestCase):
         with self.assertRaises(ValueError):
             SuperficieVol(spot=SPOT, curva=self.e.curva("BRL"), dividendos=lambda t: 0.0,
                           pontos=np.array([[0.0, 0.5], [0.1, 0.5]]), vols=np.array([0.2, 0.2]))
+
+
+def _superficie_sintetica(fatias, *, spot=100.0, taxa=0.10, min_pontos=3) -> "SuperficieVol":
+    """SuperficieVol com T = DU/252 (sem conversão), r plano e q zero. fatias: [(du, ks, vols)]."""
+    pontos, vols, du = [], [], []
+    for d, ks, vs in fatias:
+        for k, v in zip(ks, vs):
+            pontos.append((k, d / 252))
+            vols.append(v)
+            du.append(d)
+    return SuperficieVol(spot=spot, curva=CurvaPlana(taxa), dividendos=lambda prazo: 0.0, pontos=np.array(pontos),
+                         vols=np.array(vols), du=np.array(du), min_pontos=min_pontos)
+
+
+@unittest.skipUnless(HAS_DEPS, "scipy ou exchange_calendars ausente")
+class TestCoberturaEPoucosPontos(unittest.TestCase):
+    def setUp(self):
+        self.sup = _superficie_sintetica([
+            (25, np.linspace(-0.3, 0.3, 7), [0.30, 0.26, 0.23, 0.21, 0.22, 0.24, 0.27]),
+            (100, np.linspace(-0.1, 0.1, 5), [0.24, 0.22, 0.21, 0.205, 0.21]),
+            (200, np.array([-0.05, 0.0, 0.05]), [0.22, 0.21, 0.205]),
+            (250, np.array([0.0]), [0.40]),
+        ])
+
+    def test_vencimento_com_poucos_pontos_fica_fora(self):
+        self.assertEqual([v.dias_uteis for v in self.sup.vencimentos], [25, 100, 200])
+        self.assertEqual([(v.dias_uteis, v.pontos) for v in self.sup.descartados], [(250, 1)])
+        self.assertAlmostEqual(self.sup.prazo_maximo, 200 / 252)
+        # Depois do último vencimento da regra, a vol fica plana em T no de 200 DU (o ponto de 40% não entra).
+        f = self.sup.forward(1.0)
+        vol, regra = self.sup.cotada(f, 1.0)
+        self.assertAlmostEqual(vol, 0.21, places=12)
+        self.assertEqual(regra, REGRA_DEPOIS_DO_ULTIMO)
+        todos = _superficie_sintetica([(25, [0.0, 0.1], [0.2, 0.2]), (50, [0.0], [0.2])], min_pontos=1)
+        self.assertEqual(len(todos.vencimentos), 2)
+        with self.assertRaisesRegex(ValueError, "pelo menos 3 pontos"):
+            _superficie_sintetica([(25, [0.0, 0.1], [0.2, 0.2]), (50, [0.0], [0.2])])
+
+    def test_tabela_de_cobertura(self):
+        linhas = self.sup.cobertura({"strike": 100.0, "cap": 120.0})
+        self.assertEqual([l["du"] for l in linhas], [25, 100, 200, 250])
+        self.assertEqual([l["entra"] for l in linhas], [True, True, True, False])
+        f100 = 100.0 * math.exp(0.10 * 100 / 252)
+        self.assertAlmostEqual(linhas[1]["strike_min"], f100 * math.exp(-0.1), places=9)
+        self.assertAlmostEqual(linhas[1]["strike_max_pct"], f100 * math.exp(0.1) / 100.0, places=12)
+        self.assertEqual([(l["cobre_strike"], l["cobre_cap"]) for l in linhas],
+                         [(True, True), (True, False), (False, False), (False, False)])
+
+    def test_prazo_por_cobertura(self):
+        self.assertEqual(prazo_por_cobertura(self.sup, [100.0, 120.0]), 25)
+        self.assertEqual(prazo_por_cobertura(self.sup, [100.0]), 100)
+        self.assertEqual(prazo_por_cobertura(self.sup, [103.0]), 200)
+        self.assertIsNone(prazo_por_cobertura(self.sup, [100.0, 120.0], prazo_minimo_du=63))
+        self.assertIsNone(prazo_por_cobertura(self.sup, [300.0]))
+
+    def test_estado_avisa_quando_o_t_do_01_nao_bate_com_o_calendario(self):
+        objetos = {"metadata": _metadata(), "curve": _curva(), "surface_data": _superficie()}
+        objetos["surface_data"].loc[objetos["surface_data"]["tenor_bd"] == 63, "T"] += 2 / 365
+        e = estado_ibov(objetos)
+        avisos = e.ativo("IBOV").vol.avisos
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("63 DU", avisos[0])
+        self.assertIn("-2,0".replace(",", "."), avisos[0])
+
+
+@unittest.skipUnless(HAS_DEPS, "scipy ou exchange_calendars ausente")
+class TestRegressaoA6(unittest.TestCase):
+    """A forma da superfície da rodada de 24/11 (seção 6.7 do log): o vencimento de 15 DU tem a asa larga e cara,
+    os longos têm poucos strikes perto do dinheiro, e o último tem um ponto só. O COE de 116 DU com o cap resolvido
+    falhou no Databricks com "margem não é monotônica em cap"."""
+
+    S0 = 164_089.81
+
+    def setUp(self):
+        def skew(ks):
+            return [0.20 - 0.10 * k for k in ks]
+
+        asa = np.linspace(-0.2251, 0.2857, 26)
+        self.sup = _superficie_sintetica([
+            (15, asa, [0.19 + 0.2 * k + 5.0 * k * k for k in asa]),
+            (35, np.linspace(-0.1617, 0.0473, 13), skew(np.linspace(-0.1617, 0.0473, 13))),
+            (59, np.linspace(-0.0670, 0.1175, 13), skew(np.linspace(-0.0670, 0.1175, 13))),
+            (78, np.linspace(-0.0700, 0.0922, 8), skew(np.linspace(-0.0700, 0.0922, 8))),
+            (97, np.linspace(-0.0483, 0.1248, 4), skew(np.linspace(-0.0483, 0.1248, 4))),
+            (117, np.array([-0.0338]), [0.1991]),
+        ], spot=self.S0, taxa=0.12, min_pontos=1)
+        self.ts = Participacao(ativo="IBOV", nivel_inicial=self.S0, vencimento=116 / 252, nominal=1_000_000.0,
+                               protecao=1.0, participacao=1.0, cap=0.2)
+        self.custos = dict(custo_distribuicao=0.03, custo_operacional=0.005, reservas=0.005)
+
+    def _estado(self, vol):
+        return EstadoMercado(ativos={"IBOV": MercadoAtivo(spot=self.S0, vol=vol)},
+                             curvas={"BRL": CurvaPlana(0.12)}, spread_emissor_bp=100.0)
+
+    def test_regra_do_01_quebrava_a_monotonicidade_e_a_nova_nao(self):
+        sup = self.sup
+        antiga = self._estado(lambda strike, prazo: sup.regra_01(strike, prazo)[0])
+        with self.assertRaisesRegex(ValueError, "não é monotônica"):
+            resolver(self.ts, antiga, "cap", margem_alvo=0.01, intervalo=(1e-6, 10.0), **self.custos)
+        nova = self._estado(sup)
+        for intervalo in ((1e-6, 10.0), None):
+            with self.subTest(intervalo=intervalo):
+                sol = resolver(self.ts, nova, "cap", margem_alvo=0.01, intervalo=intervalo, **self.custos)
+                self.assertEqual(sol.situacao, "resolvido")
+                self.assertAlmostEqual(sol.margem, 0.01, places=8)
+        # Com o máximo prático do cap (100% acima do strike), nem a regra antiga chegava ao salto.
+        self.assertEqual(self.ts.parametros_livres()["cap"].maximo, 1.0)
+        self.assertEqual(resolver(self.ts, antiga, "cap", margem_alvo=0.01, **self.custos).situacao, "resolvido")
 
 
 if __name__ == "__main__":

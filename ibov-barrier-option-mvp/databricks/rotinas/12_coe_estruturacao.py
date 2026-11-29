@@ -18,6 +18,11 @@
 # MAGIC (notebook 01), com a conferência do SHA-256, como no notebook 03. A curva DI pré, o q(T) e a superfície de vol
 # MAGIC são os do RESULTS. A conferência com o 01 mostra r, q e vol no contrato de referência do pricer.
 # MAGIC
+# MAGIC **Regra da vol (A6).** Por vencimento: linear em ln(K/F) entre os strikes com dados e plana além deles;
+# MAGIC entre vencimentos, linear na variância total. Vencimentos com menos de 3 pontos ficam fora. A vol é lida no
+# MAGIC T ACT/365 da superfície (o prazo em DU vira data pelo calendário da B3) e entra no pricer com a mesma
+# MAGIC variância total. A seção 1 mostra a cobertura de cada vencimento e o prazo pela regra da cobertura.
+# MAGIC
 # MAGIC **Widgets em %** (100 = 100%). O spread do emissor sobre o DI é digitado (decisão 2 da seção 8 do plano).
 # MAGIC
 # MAGIC Grava `COE_estruturacao_<carimbo>.json` na pasta de resultados (gravação atômica) e imprime o relatório para
@@ -83,7 +88,7 @@ importlib.invalidate_caches()
 from ibov_barrier.b3_arquivos import gravar_atomico
 from ibov_barrier.coe import Participacao, estruturar
 from ibov_barrier.market_date import expected_market_date
-from ibov_barrier.produtos import conferir_referencia, estado_ibov, ultima_rodada_aprovada
+from ibov_barrier.produtos import conferir_referencia, estado_ibov, prazo_por_cobertura, ultima_rodada_aprovada
 
 results_root = Path("/".join(notebook_path.split("/")[:4])) / "ibov-barrier-results"
 
@@ -148,19 +153,25 @@ if rodada.ressalvas:
     avisos_rodada.append(f"A rodada herda {len(rodada.ressalvas)} ressalva(s) da validação (WARN).")
 
 conferencia = conferir_referencia(estado, rodada.metadata)
-limites = {"r(T)": 1e-6, "q(T)": 1e-4, "vol no strike": 1e-3}  # 0,01 bp, 1 bp, 0,1 ponto de vol
+# 0,01 bp, 1 bp, 0,1 ponto de vol. A "regra do COE" não entra: a diferença dela para o 01 é de modelo, não de dado.
+limites = {"r(T)": 1e-6, "q(T)": 1e-4, "vol no strike (regra do 01)": 1e-3}
 for linha in conferencia:
-    if linha["diferenca"] is not None and abs(linha["diferenca"]) > limites[linha["grandeza"]]:
+    limite = limites.get(linha["grandeza"])
+    if limite is not None and linha["diferenca"] is not None and abs(linha["diferenca"]) > limite:
         avisos_rodada.append(f"Conferência com o 01: {linha['grandeza']} reconstruído difere do 01 em "
                              f"{1e4 * linha['diferenca']:+.2f} bp no contrato de referência.")
 
 for chave, valor in rodada.proveniencia().items():
     print(f"{chave}: {valor}")
-print(f"Spot: {estado.ativo('IBOV').spot:,.2f} | superfície de {superficie.prazo_minimo:.2f} a "
-      f"{superficie.prazo_maximo:.2f} ano | curva DI até {int(max(estado.curva('BRL').vertices))} DU")
+print(f"Spot: {estado.ativo('IBOV').spot:,.2f} | vencimentos da regra da vol: "
+      f"{superficie.vencimentos[0].dias_uteis} a {superficie.vencimentos[-1].dias_uteis} DU | curva DI até "
+      f"{int(max(estado.curva('BRL').vertices))} DU")
 display(pd.DataFrame(conferencia))
 for aviso in avisos_rodada:
     print("AVISO:", aviso)
+
+# Cobertura de cada vencimento: strikes com dados, em % do spot. A tabela do termsheet sai na seção 3.
+display(pd.DataFrame(superficie.cobertura()))
 
 # COMMAND ----------
 
@@ -182,7 +193,10 @@ if vencimento_txt:
 else:
     termsheet = Participacao(vencimento=obrigatorio("prazo_du") / 252.0, **campos)
 print(termsheet.descricao())
-print(f"Nominal R$ {termsheet.nominal:,.2f} | S0 {termsheet.nivel_inicial:,.2f} | {termsheet.dias_uteis} DU")
+print(f"Nominal R$ {termsheet.nominal:,.2f} | S0 {termsheet.nivel_inicial:,.2f} | {termsheet.dias_uteis} DU | T da "
+      f"superfície {superficie.tempo_superficie(termsheet.vencimento):.4f} (ACT/365)")
+niveis_termsheet = [n for n in (termsheet.nivel_strike, termsheet.nivel_cap) if n is not None]
+print("Vencimento mais longo que cobre strike e cap:", prazo_por_cobertura(superficie, niveis_termsheet), "DU")
 
 # COMMAND ----------
 
@@ -199,6 +213,7 @@ def cascata(d):
                         columns=["Rubrica", "R$", "% do nominal"])
 
 
+display(pd.DataFrame(est.cobertura))
 display(cascata(est.decomposicao))
 if est.solucao is not None:
     print(f"Solver ({est.solucao.situacao}): {est.solucao.mensagem}")
@@ -216,7 +231,7 @@ display(pd.DataFrame({"DU": [int(du) for du in est.dv01_vertices], "DV01 (R$ por
 agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
 if dbutils.widgets.get("gravar") == "sim":
     destino = results_root / f"COE_estruturacao_{agora:%Y%m%d_%H%M%S}.json"
-    payload = {"schema_version": 1, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
+    payload = {"schema_version": 2, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
                **rodada.proveniencia(), "conferencia_01": conferencia, "estruturacao": est.como_dict()}
     gravar_atomico(destino, json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
     print("Gravado:", destino.name)

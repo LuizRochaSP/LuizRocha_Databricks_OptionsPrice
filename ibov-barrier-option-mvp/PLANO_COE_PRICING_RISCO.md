@@ -6,7 +6,8 @@
 - **Data:** 25/11/2026
 - **Situação:** A1 (interface de produto e adaptadores), A2 (perna de título) e A3 (termsheet, COE e decomposição
   do preço de emissão) implementados em 25/11/2026; A4 (solver da margem alvo) e A5 (notebook 12) em 26/11/2026.
-  Próximo: A6 (primeiro caso real, com o notebook 12 na rodada aprovada do Databricks).
+  A6 em andamento: a primeira rodada real (27/11) achou a falha da vol fora do casco, corrigida em 29/11 (regra por
+  vencimento, vol em ACT/365, cobertura e cap máximo do solver). Próximo: repetir as rodadas do notebook 12.
   As decisões 1 e 6 da seção 8 foram tomadas em 25/11.
 - **Substitui:** a primeira versão deste plano (`PLANO_TABELAS_VAR_AMERICANO.md`, commit `73dbc8b`). Aquela versão
   tratava só das tabelas Delta, do VaR e do exercício americano.
@@ -388,10 +389,10 @@ O que foi decidido na implementação:
   - Curva DI pré: os vértices do RESULTS voltam à taxa efetiva e viram a mesma `DiscountCurve` flat-forward do 01.
   - q(T): linear em DU sobre os vértices da curva, como no Desk. O 01 interpola o q nos vencimentos do IND, que o
     RESULTS não guarda, então pode haver uma diferença pequena entre os vértices.
-  - Vol: linear em (ln(K/F), T), com o vizinho mais próximo fora do casco, como o `griddata` do 01. A superfície
-    é sticky strike.
+  - Vol: no A5, linear em (ln(K/F), T), com o vizinho mais próximo fora do casco, como o `griddata` do 01. Trocada
+    no A6 (ver abaixo) pela regra por vencimento. A superfície é sticky strike.
   - A conferência com o 01 mostra r, q e vol no contrato de referência do pricer. O notebook avisa se a diferença
-    passar de 0,01 bp no r, 1 bp no q ou 0,1 ponto de vol.
+    passar de 0,01 bp no r, 1 bp no q ou 0,1 ponto de vol (na regra do 01, que confere a reconstrução).
 - **Widgets em %** (100 = 100%), com vírgula aceita. O prazo vem em DU ou pela data de vencimento (DU da B3 desde
   a data de mercado). O spread do emissor é digitado. O parâmetro a resolver é um destes: nenhum, participação,
   proteção, cap ou strike.
@@ -426,7 +427,23 @@ Especificação original:
 - Lê a superfície e as curvas da última rodada aprovada (RESULTS e VALIDATION, com conferência do SHA-256).
 - Relatório em texto com a decomposição, o parâmetro resolvido e as gregas iniciais.
 
-**A6. Primeiro caso real** (proposta, a confirmar)
+**A6. Primeiro caso real** (em andamento)
+
+Primeira rodada no Databricks em 27/11 (rodada aprovada de 24/11, 116 DU): a base rodou, e o solver do cap parou
+com "margem não é monotônica em cap". O diagnóstico confirmou a causa: fora do casco, o vizinho mais próximo em 2D
+misturava k e T e, no cap de 121,55%, trocou a vol de 19,06% pela de 42,84%, da asa de um vencimento de 15 DU.
+Correções de 29/11, aprovadas pelo usuário em 27/11:
+- **Regra da vol por vencimento** (`produtos/rodada.py`), em toda a superfície: linear em k entre os strikes de
+  cada vencimento e plana além deles; linear na variância total entre vencimentos e plana em T fora deles.
+  Vencimentos com menos de 3 pontos ficam fora. A regra do 01 continua em `regra_01`, só para a conferência.
+- **Duas bases de tempo:** a vol é lida no T ACT/365 da superfície (o DU vira data pelo calendário da B3) e entra
+  no pricer com a mesma variância total; o título e o desconto seguem em DU/252.
+- **Cobertura:** por vencimento, a faixa de strikes com dados e se ela cobre o strike e o cap;
+  `prazo_por_cobertura` dá o vencimento mais longo que cobre os dois. Vai no relatório e no JSON (schema 2).
+- **Cap máximo do solver:** 100% acima do strike (era 1000%). O campo do termsheet continua aceitando até 1000%.
+- Teste de regressão com a forma da superfície de 24/11: a regra antiga quebra a monotonicidade, a nova não.
+
+Proposta original:
 - **O caso:** capital protegido de 100% com participação no Ibovespa e cap, ou seja, título + call spread.
 - **Por que este:** é o mais simples, tem fórmula fechada e exercita título, opções, margem e solver.
 - **Problema conhecido:** o book de opções do Ibovespa é raso e curto, enquanto COEs costumam ter de 1 a 5 anos.

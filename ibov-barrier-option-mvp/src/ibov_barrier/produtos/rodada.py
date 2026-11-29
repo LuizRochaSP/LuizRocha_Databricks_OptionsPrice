@@ -1,4 +1,4 @@
-"""Mercado de uma rodada aprovada do pipeline (etapa A5 do plano de COE).
+"""Mercado de uma rodada aprovada do pipeline (etapa A5 do plano de COE; regra da vol revista no A6).
 
 **Rodada aprovada.** `ultima_rodada_aprovada(pasta)` lê a evidência `VALIDATION_<prefixo>_*.json` mais recente e
 aplica as exigências do notebook 03:
@@ -16,9 +16,26 @@ datas divergentes) para tudo: o estruturador precisa saber, e a rodada anterior 
 - **Dividendos.** q(T) linear em DU sobre os vértices de `curve` (`q_cont`), a regra do Desk. O 01 interpola q
   nos vencimentos do IND, que o RESULTS não guarda; por isso o q reconstruído pode diferir um pouco do q do 01
   entre os vértices. `conferir_referencia` mostra a diferença no contrato de referência do 01.
-- **Vol.** `SuperficieVol`: linear no plano (ln(K/F), T) dos pontos de `surface_data` (a triangulação do
-  `griddata(..., method="linear")`), com o vizinho mais próximo fora do casco convexo. F usa o spot, o r e o q da
-  rodada e fica fixo: a superfície é "sticky strike", e o choque de spot das gregas não a move.
+- **Vol.** `SuperficieVol`, com os pontos (ln(K/F), T) de `surface_data`. F usa o spot, o r e o q da rodada e
+  fica fixo: a superfície é "sticky strike", e o choque de spot das gregas não a move.
+
+**Regra da vol (A6, 28/11).** O A5 usava o `griddata` linear do 01 e o vizinho mais próximo em 2D fora do casco.
+No caso real, o vizinho mais próximo misturou unidades (k e T) e levou a vol de um strike de 5,5 meses para a asa
+de um vencimento de 3 semanas (de 19% para 43%), o que quebrou a monotonicidade da margem no cap. A regra agora é
+por vencimento, em toda a superfície (dentro e fora do casco):
+- **Dentro de cada vencimento:** linear em k = ln(K/F) entre os strikes com dados, e plana além do primeiro e do
+  último strike daquele vencimento.
+- **Entre vencimentos:** linear na variância total w = σ²T, no mesmo k. Antes do primeiro e depois do último
+  vencimento, a vol fica plana em T.
+- **Vencimentos com menos de `min_pontos` pontos** (3, por padrão) ficam fora: um ou dois pontos não desenham um
+  smile. Eles aparecem em `descartados` e na tabela de cobertura.
+- A regra do 01 continua disponível em `regra_01`, só para a conferência com o contrato de referência.
+
+**Duas bases de tempo.** O T da superfície é ACT/365 (dias corridos / 365, notebook 01). O prazo dos produtos do
+IBOV é DU/252, a base da curva DI. `estado_ibov` converte o prazo pelo calendário da B3 a partir da data de mercado:
+o DU vira a data da sessão de número DU, e daí os dias corridos. A vol é consultada no T ACT/365. No pricer, que
+usa o prazo em DU/252 no drift e no desconto, ela entra reescalada por √(T_ACT / T_DU), para que a variância total
+seja σ²·T_ACT, a mesma das opções de onde a vol saiu.
 """
 from __future__ import annotations
 
@@ -26,8 +43,9 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +55,15 @@ from ibov_barrier.produtos.mercado import DU_ANO, CurvaDI, EstadoMercado, Mercad
 DECISOES_APROVADAS = ("APROVADO", "APROVADO COM RESSALVAS")
 SCHEMA_VALIDACAO = 1
 SCHEMA_RESULTS_IBOV = 2
+MIN_PONTOS_VENCIMENTO = 3
+
+REGRA_INTERPOLADA = "interpolada"
+REGRA_FORA_DOS_STRIKES = "fora dos strikes (vol plana em k)"
+REGRA_ANTES_DO_PRIMEIRO = "antes do primeiro vencimento (vol plana em T)"
+REGRA_DEPOIS_DO_ULTIMO = "depois do último vencimento (vol plana em T)"
+
+_TOL_T = 1e-12
+_TOL_K = 1e-12
 
 
 # ------------------------------------------------------------------------------------------ rodada
@@ -138,14 +165,94 @@ def ultima_rodada_aprovada(pasta: Path | str, prefixo: str = "superficieVol", *,
     raise RuntimeError("Nenhuma validação aprovada: " + "; ".join(ignoradas))
 
 
+# ----------------------------------------------------------------------------------- bases de tempo
+
+def tempo_act365_b3(data_mercado: date) -> Callable[[float], float]:
+    """Conversão do prazo DU/252 para o T ACT/365 da superfície, pelo calendário da B3 (exige `exchange_calendars`).
+
+    DU inteiro: dias corridos entre `data_mercado` e a sessão de número DU depois dela, sobre 365. É a conta do 01
+    para um vencimento que cai numa sessão: `tenor_bd = business_days(data, vencimento)` e
+    `T = (vencimento − data) / 365`. DU fracionário (o theta anda um pedaço de DU): linear entre os dois inteiros.
+    Além do último dia do calendário publicado, projeta dias de semana, como `business_days`.
+    """
+    from ibov_barrier.di_curve.conventions import bvmf_calendar
+
+    cal = bvmf_calendar()
+    fim = cal.last_session.date()
+    sessoes: list[date] = []
+    if data_mercado < fim:
+        sessoes = [s.date() for s in cal.sessions_in_range((data_mercado + timedelta(days=1)).isoformat(),
+                                                          fim.isoformat())]
+    base = fim if data_mercado < fim else data_mercado
+    cache: dict[int, int] = {}
+
+    def dias(n: int) -> int:
+        if n <= 0:
+            return 0
+        if n not in cache:
+            if n <= len(sessoes):
+                d = sessoes[n - 1]
+            else:
+                d = np.busday_offset(np.datetime64(base + timedelta(days=1)), n - len(sessoes) - 1,
+                                     roll="forward").astype("datetime64[D]").item()
+            cache[n] = (d - data_mercado).days
+        return cache[n]
+
+    def converter(prazo: float) -> float:
+        du = max(float(prazo), 0.0) * DU_ANO
+        inteiro = math.floor(du + 1e-9)
+        fracao = du - inteiro
+        if abs(fracao) < 1e-9:
+            return dias(inteiro) / 365.0
+        return ((1.0 - fracao) * dias(inteiro) + fracao * dias(inteiro + 1)) / 365.0
+
+    return converter
+
+
 # -------------------------------------------------------------------------------------- superfície
+
+@dataclass(frozen=True, eq=False)
+class Vencimento:
+    """Um vencimento da superfície: os pontos (k, vol) em ordem crescente de k."""
+
+    t: float                  # T da superfície (ACT/365 no IBOV)
+    du: int | None            # DU do vencimento (o `tenor_bd` do 01), quando a rodada traz
+    k: np.ndarray
+    vols: np.ndarray
+
+    @property
+    def pontos(self) -> int:
+        return len(self.k)
+
+    @property
+    def prazo(self) -> float:
+        """Prazo na convenção do ativo (DU/252); sem o DU, o próprio T."""
+        return self.du / DU_ANO if self.du is not None else self.t
+
+    @property
+    def dias_uteis(self) -> int:
+        return self.du if self.du is not None else int(round(self.t * DU_ANO))
+
+    def vol(self, k: float) -> float:
+        """Linear em k entre os strikes com dados; plana além deles."""
+        return float(np.interp(k, self.k, self.vols))
+
+    def cobre(self, k: float) -> bool:
+        return self.k[0] - _TOL_K <= k <= self.k[-1] + _TOL_K
+
 
 @dataclass(frozen=True, eq=False)
 class SuperficieVol:
     """Vol implícita do notebook 01 como função `vol(strike, prazo)` para o `MercadoAtivo`.
 
-    `pontos`: (ln(K/F), T) de cada observação; `vols`: a vol implícita. `curva` e `dividendos` dão o r e o q do
-    forward F(T) = spot · e^((r − q) T), fixos na rodada.
+    - `pontos`: (ln(K/F), T) de cada observação, com T na base da superfície; `vols`: a vol implícita.
+    - `curva` e `dividendos`: o r e o q do forward, no prazo do ativo, fixos na rodada.
+    - `du`: o DU de cada ponto (o `tenor_bd` do 01), opcional; dá o prazo de cada vencimento na base do ativo.
+    - `prazo_superficie`: converte o prazo do ativo (DU/252) no T da superfície (ACT/365); `None` = mesma base.
+    - `min_pontos`: mínimo de pontos para um vencimento entrar na regra.
+    - `avisos`: observações da montagem (por exemplo, T do 01 diferente da conversão pelo calendário).
+
+    `__call__` e `com_regra` dão a vol do pricer (reescalada para a base do ativo); `cotada` dá a vol da superfície.
     """
 
     spot: float
@@ -153,6 +260,12 @@ class SuperficieVol:
     dividendos: object
     pontos: np.ndarray
     vols: np.ndarray
+    du: np.ndarray | None = None
+    prazo_superficie: Callable[[float], float] | None = None
+    min_pontos: int = MIN_PONTOS_VENCIMENTO
+    avisos: tuple[str, ...] = ()
+    _vencimentos: tuple = field(default=(), init=False, repr=False)
+    _descartados: tuple = field(default=(), init=False, repr=False)
     _linear: object = field(default=None, init=False, repr=False)
     _vizinho: object = field(default=None, init=False, repr=False)
 
@@ -167,34 +280,161 @@ class SuperficieVol:
             raise ValueError("a superfície precisa de pelo menos 3 pontos em 2 vencimentos")
         if not (np.all(np.isfinite(pontos)) and np.all(np.isfinite(vols)) and np.all(vols > 0)):
             raise ValueError("pontos e vols devem ser finitos, e as vols positivas")
+        if np.any(pontos[:, 1] <= 0):
+            raise ValueError("os vencimentos da superfície devem ter T positivo")
+        du = None if self.du is None else np.asarray(self.du, dtype=float)
+        if du is not None and du.shape != (len(pontos),):
+            raise ValueError("du deve ter um valor por ponto")
+        if int(self.min_pontos) < 1:
+            raise ValueError("min_pontos deve ser pelo menos 1")
+
+        usados, descartados = [], []
+        for t in np.unique(pontos[:, 1]):
+            dentro = pontos[:, 1] == t
+            k, v = pontos[dentro, 0], vols[dentro]
+            ks = np.unique(k)
+            vs = np.array([v[k == x].mean() for x in ks])
+            du_t = None
+            if du is not None:
+                valores = np.unique(du[dentro])
+                if len(valores) != 1:
+                    raise ValueError(f"o vencimento T = {t:g} tem mais de um DU: {valores.tolist()}")
+                du_t = int(round(float(valores[0])))
+            fatia = Vencimento(float(t), du_t, ks, vs)
+            (usados if fatia.pontos >= int(self.min_pontos) else descartados).append(fatia)
+        if not usados:
+            raise ValueError(f"nenhum vencimento tem pelo menos {self.min_pontos} pontos")
+
         object.__setattr__(self, "pontos", pontos)
         object.__setattr__(self, "vols", vols)
+        object.__setattr__(self, "du", du)
+        object.__setattr__(self, "avisos", tuple(self.avisos))
+        object.__setattr__(self, "_vencimentos", tuple(usados))
+        object.__setattr__(self, "_descartados", tuple(descartados))
         object.__setattr__(self, "_linear", LinearNDInterpolator(pontos, vols))
         object.__setattr__(self, "_vizinho", NearestNDInterpolator(pontos, vols))
 
-    def forward(self, prazo: float) -> float:
+    # ------------------------------------------------------------------------------ tempo e forward
+
+    def tempo_superficie(self, prazo: float) -> float:
+        """T da superfície (ACT/365 no IBOV) para um prazo na base do ativo (DU/252)."""
+        return float(prazo) if self.prazo_superficie is None else float(self.prazo_superficie(prazo))
+
+    def forward(self, prazo: float, t_sup: float | None = None) -> float:
+        """F pela conta do 01: spot · e^((r − q)·T), com r e q no prazo do ativo e T o da superfície."""
+        t = self.tempo_superficie(prazo) if t_sup is None else float(t_sup)
         r = float(self.curva.taxa_em(prazo))
         q = float(self.dividendos(prazo))
-        return self.spot * math.exp((r - q) * prazo)
+        return self.spot * math.exp((r - q) * t)
+
+    def moneyness(self, strike: float, prazo: float, t_sup: float | None = None) -> float:
+        return math.log(float(strike) / self.forward(prazo, t_sup))
+
+    # ------------------------------------------------------------------------------------- regra
+
+    def _por_vencimento(self, k: float, t: float) -> tuple[float, str]:
+        vs = self._vencimentos
+        notas = []
+        if t <= vs[0].t + _TOL_T:
+            usados = [vs[0]]
+            vol = vs[0].vol(k)
+            if t < vs[0].t - _TOL_T:
+                notas.append(REGRA_ANTES_DO_PRIMEIRO)
+        elif t >= vs[-1].t - _TOL_T:
+            usados = [vs[-1]]
+            vol = vs[-1].vol(k)
+            if t > vs[-1].t + _TOL_T:
+                notas.append(REGRA_DEPOIS_DO_ULTIMO)
+        else:
+            i = int(np.searchsorted([v.t for v in vs], t))  # vs[i - 1].t < t <= vs[i].t
+            a, b = vs[i - 1], vs[i]
+            if abs(t - b.t) <= _TOL_T:
+                usados, vol = [b], b.vol(k)
+            else:
+                usados = [a, b]
+                wa, wb = a.vol(k) ** 2 * a.t, b.vol(k) ** 2 * b.t
+                w = wa + (wb - wa) * (t - a.t) / (b.t - a.t)
+                vol = math.sqrt(w / t)
+        if any(not v.cobre(k) for v in usados):
+            notas.insert(0, REGRA_FORA_DOS_STRIKES)
+        return float(vol), "; ".join(notas) or REGRA_INTERPOLADA
+
+    def cotada(self, strike: float, prazo: float, *, t_sup: float | None = None) -> tuple[float, str]:
+        """(vol da superfície, por ano da base da superfície; regra) no strike e no prazo do ativo."""
+        t = self.tempo_superficie(prazo) if t_sup is None else float(t_sup)
+        return self._por_vencimento(self.moneyness(strike, prazo, t), t)
 
     def com_regra(self, strike: float, prazo: float) -> tuple[float, str]:
-        """(vol, regra): "linear" dentro do casco convexo dos pontos, "vizinho mais próximo" fora."""
-        k = math.log(float(strike) / self.forward(prazo))
-        v = float(np.asarray(self._linear(k, prazo)).ravel()[0])
-        if np.isfinite(v):
-            return v, "linear"
-        return float(np.asarray(self._vizinho(k, prazo)).ravel()[0]), "vizinho mais próximo"
+        """(vol do pricer, regra). A vol cotada vem reescalada por √(T_sup / prazo): a variância total no pricer,
+        que usa o prazo do ativo, fica σ²·T_sup."""
+        t = self.tempo_superficie(prazo)
+        vol, regra = self.cotada(strike, prazo, t_sup=t)
+        if prazo > 0 and t > 0:
+            vol *= math.sqrt(t / float(prazo))
+        return vol, regra
 
     def __call__(self, strike: float, prazo: float) -> float:
         return self.com_regra(strike, prazo)[0]
 
+    def regra_01(self, strike: float, prazo: float, *, t_sup: float | None = None) -> tuple[float, str]:
+        """A regra do notebook 01 (griddata linear em (ln(K/F), T), vizinho mais próximo fora do casco).
+
+        Fica só para a conferência com o contrato de referência do 01; os produtos usam a regra por vencimento.
+        """
+        t = self.tempo_superficie(prazo) if t_sup is None else float(t_sup)
+        k = self.moneyness(strike, prazo, t)
+        v = float(np.asarray(self._linear(k, t)).ravel()[0])
+        if np.isfinite(v):
+            return v, "linear"
+        return float(np.asarray(self._vizinho(k, t)).ravel()[0]), "vizinho mais próximo"
+
+    # --------------------------------------------------------------------------------- leitura
+
+    @property
+    def vencimentos(self) -> tuple[Vencimento, ...]:
+        """Os vencimentos que entram na regra (com pelo menos `min_pontos` pontos), do mais curto ao mais longo."""
+        return self._vencimentos
+
+    @property
+    def descartados(self) -> tuple[Vencimento, ...]:
+        """Os vencimentos com menos de `min_pontos` pontos, fora da regra."""
+        return self._descartados
+
     @property
     def prazo_maximo(self) -> float:
-        return float(self.pontos[:, 1].max())
+        """Prazo (base do ativo) do último vencimento da regra."""
+        return self._vencimentos[-1].prazo
 
     @property
     def prazo_minimo(self) -> float:
-        return float(self.pontos[:, 1].min())
+        return self._vencimentos[0].prazo
+
+    def cobertura(self, niveis: Mapping[str, float] | None = None) -> list[dict]:
+        """Por vencimento (os da regra e os descartados, do mais curto ao mais longo): DU, T, pontos, se entra na
+        regra, a faixa de strikes com dados (em pontos e em fração do spot) e, para cada nível, se ela o cobre."""
+        niveis = dict(niveis or {})
+        linhas = []
+        for v in sorted(self._vencimentos + self._descartados, key=lambda x: x.t):
+            f = self.forward(v.prazo, v.t)
+            baixo, alto = f * math.exp(v.k[0]), f * math.exp(v.k[-1])
+            linha = {"du": v.dias_uteis, "t": v.t, "pontos": v.pontos, "entra": v.pontos >= int(self.min_pontos),
+                     "strike_min": baixo, "strike_max": alto, "strike_min_pct": baixo / self.spot,
+                     "strike_max_pct": alto / self.spot}
+            for nome, nivel in niveis.items():
+                linha[f"cobre_{nome}"] = bool(v.cobre(math.log(float(nivel) / f)))
+            linhas.append(linha)
+        return linhas
+
+
+def prazo_por_cobertura(superficie: SuperficieVol, niveis: Sequence[float], *,
+                        prazo_minimo_du: int = 0) -> int | None:
+    """DU do vencimento mais longo da regra (pelo menos `min_pontos` pontos) cujos strikes com dados cobrem todos os
+    `niveis` (strike, cap...). `None` se nenhum vencimento a partir de `prazo_minimo_du` cobre."""
+    nomes = {f"n{i}": float(n) for i, n in enumerate(niveis)}
+    for linha in reversed(superficie.cobertura(nomes)):
+        if linha["entra"] and linha["du"] >= prazo_minimo_du and all(linha[f"cobre_{n}"] for n in nomes):
+            return int(linha["du"])
+    return None
 
 
 # --------------------------------------------------------------------------------------------- estado
@@ -205,7 +445,8 @@ def _q_linear_em_du(tenores_du: np.ndarray, q: np.ndarray):
     return dividendos
 
 
-def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo: str = "IBOV") -> EstadoMercado:
+def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo: str = "IBOV",
+                min_pontos: int = MIN_PONTOS_VENCIMENTO) -> EstadoMercado:
     """`EstadoMercado` do IBOV a partir de uma `Rodada` (ou dos objetos de um RESULTS do notebook 01)."""
     from ibov_barrier.di_curve.curve import DiscountCurve
 
@@ -224,27 +465,55 @@ def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo:
     sup = objetos["surface_data"].dropna(subset=["log_moneyness", "T", "implied_vol"])
     sup = sup.drop_duplicates(["T", "log_moneyness"])
     spot = float(meta["spot"])
+    data = date.fromisoformat(str(meta["market_date"])[:10]) if meta.get("market_date") else None
+    conversao = tempo_act365_b3(data) if data is not None else None
+    du = sup["tenor_bd"].to_numpy(dtype=float) if "tenor_bd" in sup.columns else None
+
+    avisos = []
+    if conversao is None:
+        avisos.append("RESULTS sem data de mercado: a vol é consultada no prazo DU/252, sem a conversão para "
+                      "ACT/365.")
+    elif du is not None:
+        for t, d in sorted({(float(t), float(d)) for t, d in zip(sup["T"], du)}):
+            diferenca = (conversao(d / DU_ANO) - t) * 365.0
+            if abs(diferenca) > 1e-6:
+                avisos.append(f"Vencimento de {int(round(d))} DU: o T do 01 (ACT/365) difere da conversão pelo "
+                              f"calendário da B3 em {diferenca:+.1f} dia(s) corrido(s).")
+
     superficie = SuperficieVol(spot=spot, curva=curva, dividendos=dividendos,
                                pontos=sup[["log_moneyness", "T"]].to_numpy(dtype=float),
-                               vols=sup["implied_vol"].to_numpy(dtype=float))
-    data = date.fromisoformat(str(meta["market_date"])[:10]) if meta.get("market_date") else None
+                               vols=sup["implied_vol"].to_numpy(dtype=float), du=du, prazo_superficie=conversao,
+                               min_pontos=min_pontos, avisos=tuple(avisos))
     return EstadoMercado(ativos={ativo: MercadoAtivo(spot=spot, vol=superficie, dividendos=dividendos)},
                          curvas={"BRL": curva}, spread_emissor_bp=spread_emissor_bp, data=data)
 
 
 def conferir_referencia(estado: EstadoMercado, metadata: dict, ativo: str = "IBOV") -> list[dict]:
     """r, q e vol do estado no contrato de referência do notebook 01 (target_strike, target_maturity), lado a
-    lado com os números que o 01 gravou. A diferença do q vem da interpolação (ver o docstring do módulo)."""
+    lado com os números que o 01 gravou.
+
+    O 01 usa `target_maturity` como DU/252 no r e no q e como T da superfície na vol; a conferência faz igual.
+    - "vol no strike (regra do 01)": a mesma regra do 01 (`griddata`); a diferença confere a reconstrução.
+    - "vol no strike (regra do COE)": a regra por vencimento, a que os produtos usam; a diferença é de modelo.
+    A diferença do q vem da interpolação (ver o docstring do módulo).
+    """
     prazo = float(metadata["target_maturity"])
     strike = float(metadata["target_strike"])
     mercado = estado.ativo(ativo)
     r = float(estado.curva("BRL").taxa_em(prazo))
     q = mercado.dividendos_em(prazo)
-    vol = float(mercado.vol_em(strike, prazo))
+    grandezas = [("r(T)", metadata.get("target_r"), r), ("q(T)", metadata.get("target_q"), q)]
+    superficie = mercado.vol
+    if isinstance(superficie, SuperficieVol):
+        grandezas += [("vol no strike (regra do 01)", metadata.get("target_iv"),
+                       superficie.regra_01(strike, prazo, t_sup=prazo)[0]),
+                      ("vol no strike (regra do COE)", metadata.get("target_iv"),
+                       superficie.cotada(strike, prazo, t_sup=prazo)[0])]
+    else:
+        grandezas.append(("vol no strike", metadata.get("target_iv"), float(mercado.vol_em(strike, prazo))))
     linhas = []
-    for grandeza, rodada, reconstruido in (("r(T)", metadata.get("target_r"), r), ("q(T)", metadata.get("target_q"), q),
-                                           ("vol no strike", metadata.get("target_iv"), vol)):
+    for grandeza, rodada, reconstruido in grandezas:
         rodada = None if rodada is None else float(rodada)
-        linhas.append({"grandeza": grandeza, "notebook_01": rodada, "reconstruido": reconstruido,
-                       "diferenca": None if rodada is None else reconstruido - rodada})
+        linhas.append({"grandeza": grandeza, "notebook_01": rodada, "reconstruido": float(reconstruido),
+                       "diferenca": None if rodada is None else float(reconstruido) - rodada})
     return linhas

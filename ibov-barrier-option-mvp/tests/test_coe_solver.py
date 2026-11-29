@@ -219,13 +219,16 @@ class TestForaDoAlcance(unittest.TestCase):
         e = _estado(spread_bp=100.0)
         ts = _ts(vencimento=3.0, participacao=0.5)
         sem_cap = _margem(replace(ts, cap=None), e, **CUSTOS)
+        cap_maximo = _margem(replace(ts, cap=1.0), e, **CUSTOS)
         sol = resolver(ts, e, "cap", margem_alvo=0.01, **CUSTOS)
         self.assertGreater(sem_cap, 0.01)
         self.assertEqual(sol.situacao, "folga")
         self.assertIsNone(sol.valor)
-        self.assertAlmostEqual(sol.margem_minima, sem_cap, delta=1e-6)
-        self.assertEqual(sol.termsheet.cap, 10.0)
-        self.assertIn("na prática sem cap", sol.mensagem)
+        # O cap vai até o máximo prático do solver, 100% acima do strike; a margem ali fica acima da sem cap.
+        self.assertAlmostEqual(sol.margem_minima, cap_maximo, delta=1e-12)
+        self.assertGreaterEqual(cap_maximo, sem_cap)
+        self.assertEqual(sol.termsheet.cap, 1.0)
+        self.assertIn("o máximo do solver (100% acima do strike)", sol.mensagem)
 
     def test_folga_na_baixa(self):
         sol = resolver(_ts(direcao="baixa", participacao=1.0), _estado(spread_bp=100.0), "cap",
@@ -246,6 +249,8 @@ class TestParametrosLivres(unittest.TestCase):
     def test_intervalos_seguem_strike_e_cap(self):
         livres = _ts(strike=1.05, cap=0.3).parametros_livres()
         self.assertAlmostEqual(livres["cap"].minimo, 0.05 + 1e-6)
+        self.assertAlmostEqual(livres["cap"].maximo, 1.05)  # 100% acima do strike
+        self.assertAlmostEqual(_ts(strike=0.9, cap=0.3).parametros_livres()["cap"].maximo, 1.0)
         self.assertAlmostEqual(livres["strike"].maximo, 1.3 - 1e-6)
         baixa = _ts(direcao="baixa", strike=0.95, cap=0.25).parametros_livres()
         self.assertAlmostEqual(baixa["cap"].minimo, 0.05 + 1e-6)

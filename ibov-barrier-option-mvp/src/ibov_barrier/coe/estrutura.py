@@ -55,6 +55,11 @@ _PARTICIPACAO_MAX = 10.0
 _CAP_MAX = 10.0
 _STRIKE_MAX = 3.0
 
+# Máximo prático do cap no solver, na alta: 100% acima do strike (decisão 5 do A6, 27/11). O campo aceita até
+# 1000%, mas acima disso a call vendida quase não vale nada no prazo de um COE, e a busca só passeia por vols
+# extrapoladas.
+_CAP_SOLVER_MAX = 1.0
+
 
 def _pct(x: float) -> str:
     """0.8 -> '80%', 0.075 -> '7,5%' (vírgula decimal, como no resto do projeto)."""
@@ -266,8 +271,8 @@ class Participacao(TermsheetBase):
         """Participação e proteção (margem afim: solução direta), cap e strike (busca de raiz).
 
         - A participação só escala o pacote de opções; a proteção só escala o título.
-        - O cap vai do strike (pacote sem valor) ao máximo (na alta, 1000%: na prática, sem cap; na baixa, o piso
-          no zero, que é a put sem cap).
+        - O cap vai do strike (pacote sem valor) ao máximo: na alta, 100% acima do strike (o máximo prático do
+          solver); na baixa, o piso no zero, que é a put sem cap.
         - O strike vai de 1% (na alta) ou do piso da queda (na baixa) até o cap (na alta) ou 300% (na baixa).
         """
         livres = {
@@ -275,8 +280,10 @@ class Participacao(TermsheetBase):
             "protecao": ParametroLivre("protecao", "proteção", 0.0, _PROTECAO_MAX, linear=True),
         }
         if self.direcao == "alta":
-            livres["cap"] = ParametroLivre("cap", "cap", max(self.strike - 1.0, 0.0) + _FOLGA_PONTA, _CAP_MAX,
-                                           escala="geometrica", nota_maximo=", na prática sem cap")
+            acima_do_spot = max(self.strike - 1.0, 0.0)
+            livres["cap"] = ParametroLivre("cap", "cap", acima_do_spot + _FOLGA_PONTA,
+                                           min(acima_do_spot + _CAP_SOLVER_MAX, _CAP_MAX), escala="geometrica",
+                                           nota_maximo=", o máximo do solver (100% acima do strike)")
             teto = _STRIKE_MAX if self.cap is None else min(_STRIKE_MAX, 1.0 + self.cap - _FOLGA_PONTA)
             livres["strike"] = ParametroLivre("strike", "strike", 0.01, teto)
         else:
