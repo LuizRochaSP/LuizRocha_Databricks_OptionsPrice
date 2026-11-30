@@ -1,0 +1,61 @@
+"""Interface de produtos: estado de mercado, protocolo `Produto`, adaptadores dos pricers e gregas genéricas.
+
+Etapa A1 do plano de COE (`PLANO_COE_PRICING_RISCO.md`). Os pricers do motor não mudam: cada adaptador
+reproduz o número do pricer original. `rodada` (etapa A5) monta o `EstadoMercado` de uma rodada aprovada do
+pipeline; `rodada_spx` (A6, segundo caso) monta o do S&P 500 em reais (Quanto).
+"""
+from ibov_barrier.produtos.adaptadores import (
+    BarreiraSimples,
+    CallSpread,
+    Digital,
+    NoTouch,
+    OneTouch,
+    Quanto,
+    Vanilla,
+    black_scholes,
+    digital_cash,
+)
+from ibov_barrier.produtos.base import Carteira, Composicao, Fluxo, Observacao, Produto
+from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas
+from ibov_barrier.produtos.mercado import (
+    Curva,
+    CurvaDI,
+    CurvaPlana,
+    EstadoMercado,
+    MercadoAtivo,
+    MercadoCambio,
+)
+from ibov_barrier.produtos.rodada import (
+    Rodada,
+    SuperficieVol,
+    Vencimento,
+    conferir_referencia,
+    estado_ibov,
+    prazo_por_cobertura,
+    tempo_act365_b3,
+    ultima_rodada_aprovada,
+)
+from ibov_barrier.produtos.rodada_spx import (
+    ATIVO_SPX,
+    PAR_QUANTO,
+    InsumosQuanto,
+    TermoSPX,
+    calendario_b3_longo,
+    conferir_curva_di,
+    curva_di_longa,
+    di1_do_sprd,
+    dias_uteis_b3,
+    estado_spx_brl,
+    insumos_quanto,
+    sprd_mais_recente,
+)
+
+__all__ = [
+    "BarreiraSimples", "CallSpread", "Carteira", "Composicao", "Curva", "CurvaDI", "CurvaPlana", "Digital",
+    "EstadoMercado", "Fluxo", "Gregas", "MercadoAtivo", "MercadoCambio", "NoTouch", "Observacao", "OneTouch",
+    "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
+    "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
+    "tempo_act365_b3", "ultima_rodada_aprovada",
+    "ATIVO_SPX", "PAR_QUANTO", "InsumosQuanto", "TermoSPX", "calendario_b3_longo", "conferir_curva_di",
+    "curva_di_longa", "di1_do_sprd", "dias_uteis_b3", "estado_spx_brl", "insumos_quanto", "sprd_mais_recente",
+]
