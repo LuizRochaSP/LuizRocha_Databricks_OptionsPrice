@@ -600,7 +600,8 @@ SUCCESS, e o solver resolveu em todas:
 | IBOV cap de 20% | 91 DU | 95,16% | 5,74% | proteção 97,73% | 92,75% (2% de margem) |
 
 - Título e opções idênticos aos da manhã: a mudança só mexeu em custos e margem. A participação bate com a conta
-  (1 − título − 3,5% × prazo) / opções até a 6ª casa; a margem por ano de prazo sai 1,50% nas seis.
+  (1 − título − 3,5% × prazo) / opções, com diferença abaixo de 0,001 ponto percentual; a margem por ano de prazo
+  sai 1,50% nas seis.
 - Na regra por ano, o produto A dos DIEs (Santander, 3 anos, 12/09/2022) sairia com participação de cerca de 122%
   (114% a 132% na faixa de vol); o DIE pagou 120%. O B (S&P 500 ESG, 01/08/2023) sairia com 105% (98% a 114%); o DIE
   pagou 110%.
