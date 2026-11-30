@@ -11,15 +11,18 @@
   Sinal do investidor: o emissor está vendido no COE.
 - A vol lida em cada nível do pacote (strike e cap), com a regra da superfície: a vol cotada (ACT/365 no IBOV), a
   do pricer (reescalada para o prazo em DU/252) e a regra (interpolada, fora dos strikes, fora dos vencimentos).
-- A cobertura da superfície: por vencimento, os pontos, a faixa de strikes com dados e se ela cobre o strike e o
-  cap; e o prazo pela regra da cobertura (o vencimento mais longo que cobre os dois).
+- A cobertura da superfície: por vencimento, os pontos (os que ficam e o que a limpeza tirou), a faixa de strikes
+  com dados e se ela cobre o strike e o cap; e o prazo pela regra da cobertura (o vencimento mais longo que cobre os
+  dois).
 - Avisos: prazo além da superfície ou do último vértice DI, vol fora dos strikes com dados, vencimentos descartados
-  por falta de pontos, margem fora do alcance.
+  por falta de pontos, pontos tirados porque a call subia com o strike e perda de convexidade nos vencimentos do
+  prazo, margem fora do alcance.
 
 `texto()` é o relatório para enviar; `como_dict()` é o JSON que o notebook grava.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 
@@ -31,7 +34,11 @@ from ibov_barrier.coe.titulo import percentual_cdi_de_spread
 from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas
 from ibov_barrier.produtos.mercado import EstadoMercado
 
-SCHEMA_ESTRUTURACAO = 2  # 2 (A6): vol cotada e do pricer, regra por vencimento, cobertura
+SCHEMA_ESTRUTURACAO = 3  # 2 (A6): vol cotada e do pricer, regra por vencimento, cobertura; 3: limpeza dos pontos
+
+
+LIMPEZA_DA_SUPERFICIE = ("só opções fora do dinheiro; sai o menor conjunto de pontos para a call não subir com o "
+                         "strike; a perda de convexidade só é reportada")
 
 
 def _br(x: float, casas: int = 2) -> str:
@@ -114,6 +121,7 @@ class Estruturacao:
             "gregas": {perna: g.como_dict() for perna, g in self.gregas.items()},
             "dv01_por_vertice": {str(int(du)): v for du, v in self.dv01_vertices.items()},
             "superficie": {"regra": "por vencimento: linear em k, plana além dos strikes; variância total linear em T",
+                           "limpeza": LIMPEZA_DA_SUPERFICIE,
                            "min_pontos": self.min_pontos, "prazo_por_cobertura_du": self.prazo_cobertura,
                            "vencimentos": [dict(linha) for linha in self.cobertura]},
             "avisos": list(self.avisos),
@@ -146,13 +154,15 @@ class Estruturacao:
                           + " | ".join(f"{v.rotulo} {_pct(v.vol_pricer)}" for v in self.vols))
         if self.cobertura:
             rotulos = [v.rotulo for v in self.vols]
-            linhas.append(f"Cobertura da superfície (vencimentos com pelo menos {self.min_pontos} pontos entram "
-                          f"na regra):")
+            linhas.append(f"Cobertura da superfície (depois da limpeza: só fora do dinheiro e sem a call subindo com "
+                          f"o strike; vencimentos com pelo menos {self.min_pontos} pontos entram na regra):")
             for c in self.cobertura:
                 cobre = ", ".join(f"{r} {'sim' if c.get(f'cobre_{r}') else 'não'}" for r in rotulos)
                 entra = "" if c["entra"] else " | fora da regra"
-                linhas.append(f"  {c['du']:>4} DU | {c['pontos']:>3} pontos | strikes {_pct(c['strike_min_pct'])} a "
-                              f"{_pct(c['strike_max_pct'])} do spot | {cobre}{entra}")
+                faixa = ("sem pontos" if c.get("strike_min_pct") is None else
+                         f"strikes {_pct(c['strike_min_pct'])} a {_pct(c['strike_max_pct'])} do spot")
+                linhas.append(f"  {c['du']:>4} DU | {c['pontos']:>3} pontos{_limpeza(c)} | {faixa} | {cobre}"
+                              f"{entra}")
             prazo = "nenhum" if self.prazo_cobertura is None else f"{self.prazo_cobertura} DU"
             linhas.append(f"  Vencimento mais longo que cobre {' e '.join(rotulos)}: {prazo}")
         c = self.custos
@@ -199,6 +209,20 @@ class Estruturacao:
 
 # --------------------------------------------------------------------------------------------- montagem
 
+def _limpeza(c: dict) -> str:
+    """" (de 6: 1 dentro do dinheiro, 1 com a call subindo; convexidade perdida em 2)" para a linha da cobertura."""
+    partes = []
+    if c.get("dentro_do_dinheiro"):
+        partes.append(f"{c['dentro_do_dinheiro']} dentro do dinheiro")
+    if c.get("call_subia"):
+        partes.append(f"{c['call_subia']} com a call subindo")
+    dados = c.get("pontos_dados")
+    texto = f"de {dados}: " + ", ".join(partes) if partes and dados is not None else ", ".join(partes)
+    if c.get("perdas_de_convexidade"):
+        texto += ("; " if texto else "") + f"convexidade perdida em {c['perdas_de_convexidade']}"
+    return f" ({texto})" if texto else ""
+
+
 def _niveis(ts: TermsheetBase) -> dict[str, float]:
     """Os níveis do pacote de opções com strike: {"strike": ..., "cap": ...} (o cap só quando há)."""
     niveis = {}
@@ -233,6 +257,18 @@ def _avisos(ts: TermsheetBase, estado: EstadoMercado, vols, solucao) -> list[str
         avisos.append(f"Vencimentos com menos de {superficie.min_pontos} pontos ficam fora da regra da vol: "
                       + ", ".join(f"{v.dias_uteis} DU ({v.pontos} ponto{'s' if v.pontos > 1 else ''})"
                                   for v in descartados) + ".")
+    if hasattr(superficie, "vencimentos_usados"):
+        for v in superficie.vencimentos_usados(superficie.tempo_superficie(ts.vencimento)):
+            if v.removidos:
+                f = superficie.forward(v.prazo, v.t)
+                n = len(v.removidos)
+                lista = ", ".join(f"{_br(f * math.exp(k), 0)} ({tipo.lower() or 'opção'}, vol {_pct(vol)})"
+                                  for k, vol, tipo in v.removidos)
+                avisos.append(f"Vencimento de {v.dias_uteis} DU: {n} ponto{'s' if n > 1 else ''} fora porque a call "
+                              f"subia com o strike (arbitragem estática): {lista}.")
+            if v.convexidade:
+                avisos.append(f"Vencimento de {v.dias_uteis} DU: a call perde a convexidade em {v.convexidade} "
+                              f"trecho(s) entre os pontos que ficam (arbitragem de borboleta, só reportada).")
     alem_da_superficie = hasattr(superficie, "prazo_maximo") and ts.vencimento > superficie.prazo_maximo + 1e-12
     if alem_da_superficie:
         ultimo = superficie.vencimentos[-1].dias_uteis if hasattr(superficie, "vencimentos") else None

@@ -31,6 +31,22 @@ por vencimento, em toda a superfície (dentro e fora do casco):
   smile. Eles aparecem em `descartados` e na tabela de cobertura.
 - A regra do 01 continua disponível em `regra_01`, só para a conferência com o contrato de referência.
 
+**Limpeza dos pontos (A6, 29/11).** Na rodada de 27/11, todos os preços eram de último negócio, muitos com um
+negócio só. A 91 DU, a call de strike 193 mil tinha vol de 26,9% contra 17,4% e 21,4% nos vizinhos. Com ela, a call
+subia com o strike (arbitragem estática), e a margem do COE subia junto com o cap. Antes da regra, em cada
+vencimento:
+1. **Só opções fora do dinheiro** (quando a rodada traz o tipo): puts com K < F e calls com K ≥ F. Dentro do
+   dinheiro, o preço é quase todo valor intrínseco, e um último negócio antigo vira uma vol absurda (calls de 13 DU
+   com 48% a 62% em 27/11).
+2. **A call não sobe com o strike.** Sai o menor conjunto de pontos possível para a call de Black no forward
+   (C/F = N(d1) − e^k·N(d2), na vol de cada ponto) não subir de um strike para o seguinte. É a maior subsequência
+   não crescente, por programação dinâmica; no empate, ficam os pontos com mais negócios e, depois, os mais perto
+   do dinheiro.
+3. **Convexidade só reportada.** A perda de convexidade (arbitragem de borboleta) entre os pontos que ficam é contada
+   em `cobertura`, mas não corrigida: com estes preços, a regra tiraria metade dos pontos dos vencimentos curtos.
+
+O mínimo de pontos vale depois da limpeza. `regra_01` usa todos os pontos, como o 01.
+
 **Duas bases de tempo.** O T da superfície é ACT/365 (dias corridos / 365, notebook 01). O prazo dos produtos do
 IBOV é DU/252, a base da curva DI. `estado_ibov` converte o prazo pelo calendário da B3 a partir da data de mercado:
 o DU vira a data da sessão de número DU, e daí os dias corridos. A vol é consultada no T ACT/365. No pricer, que
@@ -64,6 +80,7 @@ REGRA_DEPOIS_DO_ULTIMO = "depois do último vencimento (vol plana em T)"
 
 _TOL_T = 1e-12
 _TOL_K = 1e-12
+_TOL_CALL = 1e-12  # em fração do forward
 
 
 # ------------------------------------------------------------------------------------------ rodada
@@ -211,14 +228,64 @@ def tempo_act365_b3(data_mercado: date) -> Callable[[float], float]:
 
 # -------------------------------------------------------------------------------------- superfície
 
+def call_no_forward(k, vol, t: float) -> np.ndarray:
+    """Call de Black em fração do forward, sem desconto: N(d1) − e^k·N(d2), com k = ln(K/F)."""
+    from scipy.stats import norm
+
+    k, vol = np.asarray(k, dtype=float), np.asarray(vol, dtype=float)
+    s = vol * math.sqrt(float(t))
+    d1 = (-k + 0.5 * s * s) / s
+    return norm.cdf(d1) - np.exp(k) * norm.cdf(d1 - s)
+
+
+def _sem_subida_da_call(k: np.ndarray, vols: np.ndarray, t: float, negocios: np.ndarray) -> list[int]:
+    """Índices (em ordem de k) do maior conjunto de pontos em que a call não sobe com o strike: a maior
+    subsequência não crescente de `call_no_forward`. Empate: mais negócios, depois mais perto do dinheiro."""
+    c = call_no_forward(k, vols, t)
+    n = len(k)
+    melhor = [(1, float(negocios[j]), -abs(float(k[j]))) for j in range(n)]
+    anterior = [-1] * n
+    for j in range(n):
+        for i in range(j):
+            if c[j] <= c[i] + _TOL_CALL:
+                candidato = (melhor[i][0] + 1, melhor[i][1] + float(negocios[j]), melhor[i][2] - abs(float(k[j])))
+                if candidato > melhor[j]:
+                    melhor[j], anterior[j] = candidato, i
+    j = max(range(n), key=lambda x: melhor[x])
+    ficam = []
+    while j != -1:
+        ficam.append(j)
+        j = anterior[j]
+    return sorted(ficam)
+
+
+def _perdas_de_convexidade(k: np.ndarray, vols: np.ndarray, t: float) -> int:
+    """Quantos trechos entre pontos vizinhos têm a inclinação da call (em K/F) menor que a do trecho anterior."""
+    if len(k) < 3:
+        return 0
+    c = call_no_forward(k, vols, t)
+    inclinacao = np.diff(c) / np.diff(np.exp(k))
+    return int((np.diff(inclinacao) < -_TOL_CALL).sum())
+
+
 @dataclass(frozen=True, eq=False)
 class Vencimento:
-    """Um vencimento da superfície: os pontos (k, vol) em ordem crescente de k."""
+    """Um vencimento da superfície: os pontos (k, vol) que entram na regra, em ordem crescente de k.
+
+    - `pontos_dados`: os pontos da rodada nesse vencimento, antes da limpeza.
+    - `dentro_do_dinheiro`: quantos saíram por estarem dentro do dinheiro (call com K < F, put com K ≥ F).
+    - `removidos`: os que saíram porque a call subia com o strike, como (k, vol, tipo).
+    - `convexidade`: trechos em que a call perde a convexidade entre os pontos que ficam (só reportado).
+    """
 
     t: float                  # T da superfície (ACT/365 no IBOV)
     du: int | None            # DU do vencimento (o `tenor_bd` do 01), quando a rodada traz
     k: np.ndarray
     vols: np.ndarray
+    pontos_dados: int | None = None
+    dentro_do_dinheiro: int = 0
+    removidos: tuple[tuple[float, float, str], ...] = ()
+    convexidade: int = 0
 
     @property
     def pontos(self) -> int:
@@ -238,7 +305,7 @@ class Vencimento:
         return float(np.interp(k, self.k, self.vols))
 
     def cobre(self, k: float) -> bool:
-        return self.k[0] - _TOL_K <= k <= self.k[-1] + _TOL_K
+        return self.pontos > 0 and self.k[0] - _TOL_K <= k <= self.k[-1] + _TOL_K
 
 
 @dataclass(frozen=True, eq=False)
@@ -249,8 +316,11 @@ class SuperficieVol:
     - `curva` e `dividendos`: o r e o q do forward, no prazo do ativo, fixos na rodada.
     - `du`: o DU de cada ponto (o `tenor_bd` do 01), opcional; dá o prazo de cada vencimento na base do ativo.
     - `prazo_superficie`: converte o prazo do ativo (DU/252) no T da superfície (ACT/365); `None` = mesma base.
-    - `min_pontos`: mínimo de pontos para um vencimento entrar na regra.
+    - `min_pontos`: mínimo de pontos para um vencimento entrar na regra (depois da limpeza).
     - `avisos`: observações da montagem (por exemplo, T do 01 diferente da conversão pelo calendário).
+    - `tipos`: "CALL" ou "PUT" de cada ponto, opcional; com ele, só os pontos fora do dinheiro entram.
+    - `negocios`: negócios de cada ponto, opcional; desempata a limpeza.
+    - `limpeza`: tira os pontos em que a call sobe com o strike (padrão). `False` só para comparação.
 
     `__call__` e `com_regra` dão a vol do pricer (reescalada para a base do ativo); `cotada` dá a vol da superfície.
     """
@@ -264,6 +334,9 @@ class SuperficieVol:
     prazo_superficie: Callable[[float], float] | None = None
     min_pontos: int = MIN_PONTOS_VENCIMENTO
     avisos: tuple[str, ...] = ()
+    tipos: np.ndarray | None = None
+    negocios: np.ndarray | None = None
+    limpeza: bool = True
     _vencimentos: tuple = field(default=(), init=False, repr=False)
     _descartados: tuple = field(default=(), init=False, repr=False)
     _linear: object = field(default=None, init=False, repr=False)
@@ -287,28 +360,49 @@ class SuperficieVol:
             raise ValueError("du deve ter um valor por ponto")
         if int(self.min_pontos) < 1:
             raise ValueError("min_pontos deve ser pelo menos 1")
+        tipos = None if self.tipos is None else np.array([str(x).strip().upper() for x in self.tipos])
+        if tipos is not None and tipos.shape != (len(pontos),):
+            raise ValueError("tipos deve ter um valor por ponto")
+        negocios = (np.zeros(len(pontos)) if self.negocios is None
+                    else np.nan_to_num(np.asarray(self.negocios, dtype=float), nan=0.0))
+        if negocios.shape != (len(pontos),):
+            raise ValueError("negocios deve ter um valor por ponto")
 
         usados, descartados = [], []
         for t in np.unique(pontos[:, 1]):
             dentro = pontos[:, 1] == t
-            k, v = pontos[dentro, 0], vols[dentro]
+            k, v, n = pontos[dentro, 0], vols[dentro], negocios[dentro]
+            tp = tipos[dentro] if tipos is not None else np.full(len(k), "")
+            itm = ((tp == "CALL") & (k < 0)) | ((tp == "PUT") & (k >= 0))
+            k, v, n, tp = k[~itm], v[~itm], n[~itm], tp[~itm]
             ks = np.unique(k)
             vs = np.array([v[k == x].mean() for x in ks])
+            ns = np.array([n[k == x].sum() for x in ks])
+            tps = np.array(["/".join(sorted(set(tp[k == x]) - {""})) for x in ks])
+            removidos = ()
+            if self.limpeza and len(ks) >= 2:
+                ficam = _sem_subida_da_call(ks, vs, float(t), ns)
+                removidos = tuple((float(ks[i]), float(vs[i]), str(tps[i])) for i in range(len(ks)) if i not in ficam)
+                ks, vs = ks[ficam], vs[ficam]
             du_t = None
             if du is not None:
                 valores = np.unique(du[dentro])
                 if len(valores) != 1:
                     raise ValueError(f"o vencimento T = {t:g} tem mais de um DU: {valores.tolist()}")
                 du_t = int(round(float(valores[0])))
-            fatia = Vencimento(float(t), du_t, ks, vs)
+            fatia = Vencimento(float(t), du_t, ks, vs, pontos_dados=int(dentro.sum()),
+                               dentro_do_dinheiro=int(itm.sum()), removidos=removidos,
+                               convexidade=_perdas_de_convexidade(ks, vs, float(t)))
             (usados if fatia.pontos >= int(self.min_pontos) else descartados).append(fatia)
         if not usados:
-            raise ValueError(f"nenhum vencimento tem pelo menos {self.min_pontos} pontos")
+            raise ValueError(f"nenhum vencimento tem pelo menos {self.min_pontos} pontos depois da limpeza")
 
         object.__setattr__(self, "pontos", pontos)
         object.__setattr__(self, "vols", vols)
         object.__setattr__(self, "du", du)
         object.__setattr__(self, "avisos", tuple(self.avisos))
+        object.__setattr__(self, "tipos", tipos)
+        object.__setattr__(self, "negocios", negocios)
         object.__setattr__(self, "_vencimentos", tuple(usados))
         object.__setattr__(self, "_descartados", tuple(descartados))
         object.__setattr__(self, "_linear", LinearNDInterpolator(pontos, vols))
@@ -332,29 +426,31 @@ class SuperficieVol:
 
     # ------------------------------------------------------------------------------------- regra
 
+    def vencimentos_usados(self, t: float) -> list[Vencimento]:
+        """O vencimento (ou os dois vizinhos) de onde sai a vol no T da superfície `t`."""
+        vs = self._vencimentos
+        if t <= vs[0].t + _TOL_T:
+            return [vs[0]]
+        if t >= vs[-1].t - _TOL_T:
+            return [vs[-1]]
+        i = int(np.searchsorted([v.t for v in vs], t))  # vs[i - 1].t < t <= vs[i].t
+        return [vs[i]] if abs(t - vs[i].t) <= _TOL_T else [vs[i - 1], vs[i]]
+
     def _por_vencimento(self, k: float, t: float) -> tuple[float, str]:
         vs = self._vencimentos
+        usados = self.vencimentos_usados(t)
         notas = []
-        if t <= vs[0].t + _TOL_T:
-            usados = [vs[0]]
-            vol = vs[0].vol(k)
-            if t < vs[0].t - _TOL_T:
-                notas.append(REGRA_ANTES_DO_PRIMEIRO)
-        elif t >= vs[-1].t - _TOL_T:
-            usados = [vs[-1]]
-            vol = vs[-1].vol(k)
-            if t > vs[-1].t + _TOL_T:
-                notas.append(REGRA_DEPOIS_DO_ULTIMO)
+        if t < vs[0].t - _TOL_T:
+            notas.append(REGRA_ANTES_DO_PRIMEIRO)
+        elif t > vs[-1].t + _TOL_T:
+            notas.append(REGRA_DEPOIS_DO_ULTIMO)
+        if len(usados) == 1:
+            vol = usados[0].vol(k)
         else:
-            i = int(np.searchsorted([v.t for v in vs], t))  # vs[i - 1].t < t <= vs[i].t
-            a, b = vs[i - 1], vs[i]
-            if abs(t - b.t) <= _TOL_T:
-                usados, vol = [b], b.vol(k)
-            else:
-                usados = [a, b]
-                wa, wb = a.vol(k) ** 2 * a.t, b.vol(k) ** 2 * b.t
-                w = wa + (wb - wa) * (t - a.t) / (b.t - a.t)
-                vol = math.sqrt(w / t)
+            a, b = usados
+            wa, wb = a.vol(k) ** 2 * a.t, b.vol(k) ** 2 * b.t
+            w = wa + (wb - wa) * (t - a.t) / (b.t - a.t)
+            vol = math.sqrt(w / t)
         if any(not v.cobre(k) for v in usados):
             notas.insert(0, REGRA_FORA_DOS_STRIKES)
         return float(vol), "; ".join(notas) or REGRA_INTERPOLADA
@@ -410,16 +506,21 @@ class SuperficieVol:
         return self._vencimentos[0].prazo
 
     def cobertura(self, niveis: Mapping[str, float] | None = None) -> list[dict]:
-        """Por vencimento (os da regra e os descartados, do mais curto ao mais longo): DU, T, pontos, se entra na
-        regra, a faixa de strikes com dados (em pontos e em fração do spot) e, para cada nível, se ela o cobre."""
+        """Por vencimento (os da regra e os descartados, do mais curto ao mais longo): DU, T, pontos (os que ficam
+        e os da rodada), o que a limpeza tirou, a faixa de strikes com dados (em pontos e em fração do spot) e,
+        para cada nível, se ela o cobre. Sem pontos depois da limpeza, a faixa fica `None`."""
         niveis = dict(niveis or {})
         linhas = []
         for v in sorted(self._vencimentos + self._descartados, key=lambda x: x.t):
             f = self.forward(v.prazo, v.t)
-            baixo, alto = f * math.exp(v.k[0]), f * math.exp(v.k[-1])
-            linha = {"du": v.dias_uteis, "t": v.t, "pontos": v.pontos, "entra": v.pontos >= int(self.min_pontos),
-                     "strike_min": baixo, "strike_max": alto, "strike_min_pct": baixo / self.spot,
-                     "strike_max_pct": alto / self.spot}
+            baixo, alto = (f * math.exp(v.k[0]), f * math.exp(v.k[-1])) if v.pontos else (None, None)
+            linha = {"du": v.dias_uteis, "t": v.t, "pontos": v.pontos, "pontos_dados": v.pontos_dados,
+                     "dentro_do_dinheiro": v.dentro_do_dinheiro, "call_subia": len(v.removidos),
+                     "strikes_call_subia": [f * math.exp(k) for k, _, _ in v.removidos],
+                     "perdas_de_convexidade": v.convexidade, "entra": v.pontos >= int(self.min_pontos),
+                     "strike_min": baixo, "strike_max": alto,
+                     "strike_min_pct": None if baixo is None else baixo / self.spot,
+                     "strike_max_pct": None if alto is None else alto / self.spot}
             for nome, nivel in niveis.items():
                 linha[f"cobre_{nome}"] = bool(v.cobre(math.log(float(nivel) / f)))
             linhas.append(linha)
@@ -468,6 +569,8 @@ def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo:
     data = date.fromisoformat(str(meta["market_date"])[:10]) if meta.get("market_date") else None
     conversao = tempo_act365_b3(data) if data is not None else None
     du = sup["tenor_bd"].to_numpy(dtype=float) if "tenor_bd" in sup.columns else None
+    tipos = sup["option_type"].to_numpy() if "option_type" in sup.columns else None
+    negocios = sup["trades"].to_numpy(dtype=float) if "trades" in sup.columns else None
 
     avisos = []
     if conversao is None:
@@ -483,7 +586,7 @@ def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo:
     superficie = SuperficieVol(spot=spot, curva=curva, dividendos=dividendos,
                                pontos=sup[["log_moneyness", "T"]].to_numpy(dtype=float),
                                vols=sup["implied_vol"].to_numpy(dtype=float), du=du, prazo_superficie=conversao,
-                               min_pontos=min_pontos, avisos=tuple(avisos))
+                               min_pontos=min_pontos, avisos=tuple(avisos), tipos=tipos, negocios=negocios)
     return EstadoMercado(ativos={ativo: MercadoAtivo(spot=spot, vol=superficie, dividendos=dividendos)},
                          curvas={"BRL": curva}, spread_emissor_bp=spread_emissor_bp, data=data)
 

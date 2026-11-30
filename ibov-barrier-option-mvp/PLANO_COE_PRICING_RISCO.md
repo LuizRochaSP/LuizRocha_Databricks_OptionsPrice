@@ -7,7 +7,9 @@
 - **Situação:** A1 (interface de produto e adaptadores), A2 (perna de título) e A3 (termsheet, COE e decomposição
   do preço de emissão) implementados em 25/11/2026; A4 (solver da margem alvo) e A5 (notebook 12) em 26/11/2026.
   A6 em andamento: a primeira rodada real (27/11) achou a falha da vol fora do casco, corrigida em 29/11 (regra por
-  vencimento, vol em ACT/365, cobertura e cap máximo do solver). Próximo: repetir as rodadas do notebook 12.
+  vencimento, vol em ACT/365, cobertura e cap máximo do solver). A rodada de 27/11 achou arbitragem estática
+  nos pontos (call subindo com o strike), tratada também em 29/11 com a limpeza dos pontos. Próximo: repetir as
+  rodadas do notebook 12.
   As decisões 1 e 6 da seção 8 foram tomadas em 25/11.
 - **Substitui:** a primeira versão deste plano (`PLANO_TABELAS_VAR_AMERICANO.md`, commit `73dbc8b`). Aquela versão
   tratava só das tabelas Delta, do VaR e do exercício americano.
@@ -442,6 +444,23 @@ Correções de 29/11, aprovadas pelo usuário em 27/11:
   `prazo_por_cobertura` dá o vencimento mais longo que cobre os dois. Vai no relatório e no JSON (schema 2).
 - **Cap máximo do solver:** 100% acima do strike (era 1000%). O campo do termsheet continua aceitando até 1000%.
 - Teste de regressão com a forma da superfície de 24/11: a regra antiga quebra a monotonicidade, a nova não.
+
+Segunda rodada no Databricks em 29/11 (rodada aprovada de 27/11, 91 DU, o vencimento mais longo com 3 pontos ou
+mais): a grade do cap ainda subia em dois trechos, de cerca de 0,5% do nominal cada. O diagnóstico mostrou a causa
+nos próprios dados: todos os preços eram de último negócio, e a 91 DU a call de strike 193 mil (um negócio) tinha
+vol de 26,9% contra 17,4% e 21,4% nos vizinhos. A call subia com o strike, uma arbitragem estática. Nos vencimentos
+curtos, as opções dentro do dinheiro davam vols de 48% a 62%. Correção de 29/11, escolhida pelo usuário no mesmo dia:
+- **Limpeza dos pontos, por vencimento, antes da regra da vol:** só opções fora do dinheiro (puts com K < F, calls
+  com K ≥ F), e sai o menor conjunto de pontos para a call de Black no forward não subir com o strike (maior
+  subsequência não crescente; no empate, ficam os de mais negócios). A perda de convexidade só é reportada. O
+  mínimo de 3 pontos vale depois da limpeza.
+- Em 27/11, a limpeza tira 3, 2, 3, 6 e 1 pontos nos vencimentos de 13 a 91 DU, depois do filtro de fora do
+  dinheiro. A 91 DU ficam 4 pontos.
+- A cobertura mostra os pontos da rodada, os tirados e as perdas de convexidade. Os avisos listam os pontos
+  tirados no vencimento do prazo. JSON no schema 3.
+- Teste de regressão com os pontos reais de 72 e 91 DU de 27/11: sem a limpeza o solver do cap recusa, com ela
+  resolve.
+- A rodada 2 (cap resolvido) passa a pedir 0,5% de margem: com 100% de proteção a 91 DU, a margem máxima é 0,84%.
 
 Proposta original:
 - **O caso:** capital protegido de 100% com participação no Ibovespa e cap, ou seja, título + call spread.

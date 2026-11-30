@@ -22,6 +22,7 @@ import json
 import math
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -43,6 +44,7 @@ if HAS_DEPS:
         REGRA_FORA_DOS_STRIKES,
         REGRA_INTERPOLADA,
         SuperficieVol,
+        call_no_forward,
         conferir_referencia,
         estado_ibov,
         prazo_por_cobertura,
@@ -370,16 +372,50 @@ class TestEstadoIbov(unittest.TestCase):
                           pontos=np.array([[0.0, 0.5], [0.1, 0.5]]), vols=np.array([0.2, 0.2]))
 
 
-def _superficie_sintetica(fatias, *, spot=100.0, taxa=0.10, min_pontos=3) -> "SuperficieVol":
-    """SuperficieVol com T = DU/252 (sem conversão), r plano e q zero. fatias: [(du, ks, vols)]."""
-    pontos, vols, du = [], [], []
-    for d, ks, vs in fatias:
-        for k, v in zip(ks, vs):
+def _superficie_sintetica(fatias, *, spot=100.0, taxa=0.10, min_pontos=3, limpeza=True) -> "SuperficieVol":
+    """SuperficieVol com T = DU/252 (sem conversão), r plano e q zero.
+
+    fatias: [(du, ks, vols)] ou [(du, ks, vols, tipos, negocios)]; os tipos e negócios entram só se todas as fatias
+    os trazem."""
+    pontos, vols, du, tipos, negocios = [], [], [], [], []
+    for fatia in fatias:
+        d, ks, vs = fatia[:3]
+        tp, ng = fatia[3:5] if len(fatia) == 5 else ([None] * len(ks), [0.0] * len(ks))
+        for k, v, t, n in zip(ks, vs, tp, ng):
             pontos.append((k, d / 252))
             vols.append(v)
             du.append(d)
+            tipos.append(t)
+            negocios.append(n)
+    com_tipos = all(t is not None for t in tipos)
     return SuperficieVol(spot=spot, curva=CurvaPlana(taxa), dividendos=lambda prazo: 0.0, pontos=np.array(pontos),
-                         vols=np.array(vols), du=np.array(du), min_pontos=min_pontos)
+                         vols=np.array(vols), du=np.array(du), min_pontos=min_pontos,
+                         tipos=np.array(tipos) if com_tipos else None,
+                         negocios=np.array(negocios) if com_tipos else None, limpeza=limpeza)
+
+
+# Pontos reais da rodada de 27/11 (surface_data do 01, mostrados pelo Genie em 29/11): tipo, k = ln(K/F), vol e
+# negócios. Todos os preços eram de último negócio.
+FATIA_91_DU_27_11 = [
+    ("PUT", -0.209781, 0.231014, 1), ("PUT", -0.096453, 0.186503, 2), ("PUT", -0.000061, 0.171149, 1),
+    ("PUT", 0.010692, 0.173676, 1), ("CALL", 0.042274, 0.268850, 1), ("CALL", 0.126691, 0.213812, 1),
+]
+FATIA_72_DU_27_11 = [
+    ("PUT", -0.136283, 0.217406, 1), ("CALL", -0.123860, 0.295880, 1), ("PUT", -0.093463, 0.202864, 1),
+    ("PUT", -0.087493, 0.201530, 1), ("PUT", -0.081558, 0.199212, 1), ("PUT", -0.046671, 0.188883, 2),
+    ("PUT", -0.029673, 0.191198, 2), ("PUT", -0.024071, 0.189488, 2), ("PUT", -0.018500, 0.207998, 1),
+    ("PUT", -0.012960, 0.156295, 1), ("PUT", -0.001971, 0.149076, 1), ("PUT", 0.008899, 0.141137, 1),
+    ("CALL", 0.014290, 0.219079, 1), ("CALL", 0.046039, 0.212298, 1), ("CALL", 0.051233, 0.209933, 1),
+    ("CALL", 0.061543, 0.189393, 1), ("CALL", 0.066658, 0.187306, 1), ("CALL", 0.071747, 0.189390, 2),
+    ("CALL", 0.076810, 0.266403, 1), ("CALL", 0.081848, 0.264621, 1), ("CALL", 0.086861, 0.262896, 1),
+    ("CALL", 0.091848, 0.261997, 1), ("CALL", 0.106663, 0.180757, 1), ("CALL", 0.111553, 0.185766, 1),
+    ("CALL", 0.121262, 0.190833, 1),
+]
+
+
+def _fatia(du, linhas):
+    tipos, ks, vols, negocios = zip(*linhas)
+    return du, list(ks), list(vols), list(tipos), list(negocios)
 
 
 @unittest.skipUnless(HAS_DEPS, "scipy ou exchange_calendars ausente")
@@ -476,6 +512,119 @@ class TestRegressaoA6(unittest.TestCase):
         # Com o máximo prático do cap (100% acima do strike), nem a regra antiga chegava ao salto.
         self.assertEqual(self.ts.parametros_livres()["cap"].maximo, 1.0)
         self.assertEqual(resolver(self.ts, antiga, "cap", margem_alvo=0.01, **self.custos).situacao, "resolvido")
+
+
+@unittest.skipUnless(HAS_DEPS, "scipy ou exchange_calendars ausente")
+class TestLimpezaDaSuperficie(unittest.TestCase):
+    """Limpeza dos pontos (A6, 29/11): só fora do dinheiro, e sai o mínimo de pontos para a call não subir."""
+
+    S0 = 176_573.35
+
+    def _real(self, **campos):
+        return _superficie_sintetica([_fatia(72, FATIA_72_DU_27_11), _fatia(91, FATIA_91_DU_27_11)],
+                                     spot=self.S0, taxa=0.145, **campos)
+
+    def test_call_de_black_no_forward(self):
+        k, vol, t = 0.05, 0.2, 0.5
+        f, s = 100.0, vol * math.sqrt(t)
+        d1 = (math.log(f / (f * math.exp(k))) + 0.5 * s * s) / s
+        esperado = norm.cdf(d1) - math.exp(k) * norm.cdf(d1 - s)
+        self.assertAlmostEqual(float(call_no_forward(k, vol, t)), esperado, places=14)
+
+    def test_91_du_de_27_11(self):
+        v = self._real().vencimentos[-1]
+        self.assertEqual(v.dias_uteis, 91)
+        self.assertEqual((v.pontos_dados, v.dentro_do_dinheiro, v.pontos), (6, 1, 4))  # a put de k > 0 sai
+        self.assertEqual(v.removidos, ((0.042274, 0.26885, "CALL"),))  # a call de 193 mil, 26,9%
+        np.testing.assert_allclose(v.k, [-0.209781, -0.096453, -0.000061, 0.126691])
+        self.assertTrue(np.all(np.diff(call_no_forward(v.k, v.vols, v.t)) < 0))
+        # Sem o tipo, só a call de 193 mil sai.
+        sem_tipo = _superficie_sintetica(
+            [(72, [p[1] for p in FATIA_72_DU_27_11], [p[2] for p in FATIA_72_DU_27_11]),
+             (91, [p[1] for p in FATIA_91_DU_27_11], [p[2] for p in FATIA_91_DU_27_11])],
+            spot=self.S0, taxa=0.145).vencimentos[-1]
+        self.assertEqual((sem_tipo.dentro_do_dinheiro, sem_tipo.pontos), (0, 5))
+        self.assertEqual([r[0] for r in sem_tipo.removidos], [0.042274])
+
+    def test_72_du_de_27_11(self):
+        v = self._real().vencimentos[0]
+        self.assertEqual((v.pontos_dados, v.dentro_do_dinheiro), (25, 2))  # a call de k < 0 e a put de k > 0
+        # Saem o bloco de calls de 198 a 201 mil (26%, um negócio cada), a put de 180 mil e a call de 186 mil.
+        self.assertEqual(sorted(round(r[0], 6) for r in v.removidos),
+                         [-0.0185, 0.01429, 0.07681, 0.081848, 0.086861, 0.091848])
+        self.assertEqual(v.pontos, 17)
+
+    def test_remocao_minima_e_desempate(self):
+        # A terceira call sobe; tirar só ela basta.
+        ks, vs = [0.0, 0.05, 0.10, 0.15], [0.20, 0.20, 0.45, 0.20]
+        plana = (100, ks, [0.2] * 4, ["CALL"] * 4, [1] * 4)
+        so_um = _superficie_sintetica([(50, ks, vs, ["CALL"] * 4, [5, 5, 1, 5]), plana]).vencimentos[0]
+        self.assertEqual([r[0] for r in so_um.removidos], [0.10])
+        # Dois pontos que não cabem juntos: fica o de mais negócios.
+        empate = _superficie_sintetica([(50, [0.0, 0.05], [0.20, 0.60], ["CALL"] * 2, [1, 9]), plana], min_pontos=1)
+        self.assertEqual([r[0] for r in empate.vencimentos[0].removidos], [0.0])
+
+    def test_convexidade_so_reportada_e_limpeza_desligada(self):
+        ks = [0.0, 0.05, 0.10, 0.15, 0.20]
+        vs = [0.20, 0.20, 0.20, 0.235, 0.20]  # a call cai sempre, mas perde a convexidade
+        v = _superficie_sintetica([(100, ks, vs, ["CALL"] * 5, [1] * 5),
+                                   (200, ks, [0.2] * 5, ["CALL"] * 5, [1] * 5)]).vencimentos[0]
+        self.assertEqual((v.pontos, v.removidos), (5, ()))
+        self.assertGreater(v.convexidade, 0)
+        crua = self._real(limpeza=False).vencimentos[-1]
+        self.assertEqual((crua.pontos, crua.removidos), (5, ()))
+
+    def test_cobertura_mostra_a_limpeza(self):
+        sup = self._real()
+        linha = sup.cobertura()[-1]
+        self.assertEqual({c: linha[c] for c in ("du", "pontos", "pontos_dados", "dentro_do_dinheiro", "call_subia")},
+                         {"du": 91, "pontos": 4, "pontos_dados": 6, "dentro_do_dinheiro": 1, "call_subia": 1})
+        f = sup.forward(91 / 252, 91 / 252)
+        self.assertAlmostEqual(linha["strikes_call_subia"][0], f * math.exp(0.042274), places=6)
+        so_itm = _superficie_sintetica([(50, [-0.1, -0.05], [0.2, 0.2], ["CALL", "CALL"], [1, 1]),
+                                        (100, [0.0, 0.1, 0.2], [0.2] * 3, ["CALL"] * 3, [1] * 3)])
+        vazia = so_itm.cobertura({"x": 100.0})[0]
+        self.assertEqual((vazia["pontos"], vazia["entra"], vazia["strike_min"], vazia["cobre_x"]),
+                         (0, False, None, False))
+        json.dumps(so_itm.cobertura(), allow_nan=False)
+
+    def test_estado_ibov_le_o_tipo_e_os_negocios(self):
+        objetos = {"metadata": _metadata(), "curve": _curva(), "surface_data": _superficie()}
+        sup = objetos["surface_data"]
+        sup["option_type"] = np.where(sup["log_moneyness"] < 0, "PUT", "CALL")
+        sup["trades"] = 1
+        sup.loc[(sup["tenor_bd"] == 252) & np.isclose(sup["log_moneyness"], -0.10), "option_type"] = "CALL"
+        v = estado_ibov(objetos).ativo("IBOV").vol.vencimentos[-1]
+        self.assertEqual((v.dias_uteis, v.pontos_dados, v.dentro_do_dinheiro, v.pontos), (252, 13, 1, 12))
+
+
+@unittest.skipUnless(HAS_DEPS, "scipy ou exchange_calendars ausente")
+class TestRegressaoA6Limpeza(unittest.TestCase):
+    """O caso de 27/11 (Parte 3 do A6, 29/11): COE de 91 DU, proteção 100%, cap resolvido. Com a call de 193 mil, a
+    margem subia em dois trechos da grade do cap e o solver recusava; sem ela, resolve."""
+
+    def test_cap_resolve_depois_da_limpeza(self):
+        S0 = TestLimpezaDaSuperficie.S0
+        ts = Participacao(ativo="IBOV", nivel_inicial=S0, vencimento=91 / 252, nominal=1_000_000.0, protecao=1.0,
+                          participacao=1.0, cap=0.2)
+        custos = dict(custo_distribuicao=0.03, custo_operacional=0.005, reservas=0.005)
+
+        def estado(limpeza):
+            sup = _superficie_sintetica([_fatia(72, FATIA_72_DU_27_11), _fatia(91, FATIA_91_DU_27_11)], spot=S0,
+                                        taxa=0.145, limpeza=limpeza)
+            return EstadoMercado(ativos={"IBOV": MercadoAtivo(spot=S0, vol=sup)}, curvas={"BRL": CurvaPlana(0.145)},
+                                 spread_emissor_bp=100.0)
+
+        livre = ts.parametros_livres()["cap"]
+        limpo = estado(True)
+        extremos = [COE(replace(ts, cap=c)).decompor(limpo, **custos).margem / ts.nominal
+                    for c in (livre.minimo, livre.maximo)]
+        alvo = 0.5 * sum(extremos)
+        with self.assertRaisesRegex(ValueError, "não é monotônica"):
+            resolver(ts, estado(False), "cap", margem_alvo=alvo, **custos)
+        sol = resolver(ts, limpo, "cap", margem_alvo=alvo, **custos)
+        self.assertEqual(sol.situacao, "resolvido")
+        self.assertAlmostEqual(sol.margem, alvo, places=8)
 
 
 if __name__ == "__main__":

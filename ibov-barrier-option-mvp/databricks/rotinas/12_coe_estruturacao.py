@@ -23,6 +23,10 @@
 # MAGIC T ACT/365 da superfície (o prazo em DU vira data pelo calendário da B3) e entra no pricer com a mesma
 # MAGIC variância total. A seção 1 mostra a cobertura de cada vencimento e o prazo pela regra da cobertura.
 # MAGIC
+# MAGIC **Limpeza dos pontos (A6, 29/11).** Antes da regra, em cada vencimento: só opções fora do dinheiro (puts com
+# MAGIC K < F, calls com K ≥ F) e sai o menor conjunto de pontos para a call não subir com o strike (arbitragem
+# MAGIC estática). A perda de convexidade só é reportada. A tabela de cobertura mostra o que saiu.
+# MAGIC
 # MAGIC **Widgets em %** (100 = 100%). O spread do emissor sobre o DI é digitado (decisão 2 da seção 8 do plano).
 # MAGIC
 # MAGIC Grava `COE_estruturacao_<carimbo>.json` na pasta de resultados (gravação atômica) e imprime o relatório para
@@ -231,7 +235,7 @@ display(pd.DataFrame({"DU": [int(du) for du in est.dv01_vertices], "DV01 (R$ por
 agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
 if dbutils.widgets.get("gravar") == "sim":
     destino = results_root / f"COE_estruturacao_{agora:%Y%m%d_%H%M%S}.json"
-    payload = {"schema_version": 2, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
+    payload = {"schema_version": 3, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
                **rodada.proveniencia(), "conferencia_01": conferencia, "estruturacao": est.como_dict()}
     gravar_atomico(destino, json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
     print("Gravado:", destino.name)

@@ -17,6 +17,8 @@ from datetime import datetime
 from math import log
 from pathlib import Path
 
+import numpy as np
+
 from tests.test_produtos_rodada import HAS_DEPS, SPOT, _gravar_rodada
 
 if HAS_DEPS:
@@ -126,6 +128,34 @@ class TestEstruturar(unittest.TestCase):
                       com_descarte.avisos)
         self.assertEqual([c["entra"] for c in com_descarte.cobertura], [True, True, True, False])
 
+    def test_limpeza_no_relatorio_e_nos_avisos(self):
+        objetos = dict(self.rodada.objetos)
+        sup = objetos["surface_data"].copy()
+        sup["option_type"] = np.where(sup["log_moneyness"] < 0, "PUT", "CALL")
+        sup["trades"] = 1
+        longo = sup["tenor_bd"] == 252
+        sup.loc[longo & np.isclose(sup["log_moneyness"], -0.10), "option_type"] = "CALL"  # dentro do dinheiro
+        sup.loc[longo & np.isclose(sup["log_moneyness"], 0.10), "implied_vol"] += 0.15  # a call sobe
+        objetos["surface_data"] = sup
+        est = estruturar(_ts(), estado_ibov(objetos, spread_emissor_bp=100.0), **CUSTOS)
+        linha = est.cobertura[-1]
+        self.assertEqual((linha["du"], linha["pontos"], linha["pontos_dados"], linha["dentro_do_dinheiro"],
+                          linha["call_subia"]), (252, 11, 13, 1, 1))
+        aviso = [a for a in est.avisos if "fora porque a call subia" in a]
+        self.assertEqual(len(aviso), 1)
+        self.assertTrue(aviso[0].startswith("Vencimento de 252 DU: 1 ponto fora porque a call subia com o strike "
+                                            "(arbitragem estática): "))
+        self.assertIn("(call, vol ", aviso[0])
+        texto = est.texto()
+        self.assertIn(" 252 DU |  11 pontos (de 13: 1 dentro do dinheiro, 1 com a call subindo) | strikes ", texto)
+        self.assertIn("depois da limpeza: só fora do dinheiro", texto)
+        dados = json.loads(json.dumps(est.como_dict(), allow_nan=False))
+        self.assertIn("fora do dinheiro", dados["superficie"]["limpeza"])
+        self.assertEqual(dados["superficie"]["vencimentos"][-1]["call_subia"], 1)
+        # A rodada sem o tipo (o fixture original) não tira nada.
+        self.assertTrue(all(c["call_subia"] == 0 and c["dentro_do_dinheiro"] == 0 for c in
+                            estruturar(_ts(), self.e, **CUSTOS).cobertura))
+
     def test_parametro_e_margem_juntos(self):
         with self.assertRaises(ValueError):
             estruturar(_ts(), self.e, parametro="cap")
@@ -154,7 +184,7 @@ class TestEstruturar(unittest.TestCase):
         self.assertAlmostEqual(dados["decomposicao_final"]["margem_pct"], 0.02, places=10)
         self.assertEqual(set(dados["gregas"]), {"COE", "Título", "Opções"})
         self.assertEqual(dados["market_date"], "2025-11-24")
-        self.assertEqual(dados["schema_version"], 2)
+        self.assertEqual(dados["schema_version"], 3)
         self.assertEqual(dados["superficie"]["prazo_por_cobertura_du"], 252)
         self.assertEqual(len(dados["superficie"]["vencimentos"]), 4)
         self.assertEqual(set(dados["mercado"]["vols"][0]), {"rotulo", "nivel", "fracao", "vol", "regra", "vol_pricer",
@@ -190,7 +220,7 @@ class TestNotebook12(unittest.TestCase):
         self.assertIn('"vol no strike (regra do 01)": 1e-3', self.fonte)
         self.assertIn("superficie.cobertura()", self.fonte)
         self.assertIn("prazo_por_cobertura(superficie, niveis_termsheet)", self.fonte)
-        self.assertIn('"schema_version": 2', self.fonte)
+        self.assertIn('"schema_version": 3', self.fonte)
 
     def test_relatorio_e_gravacao_atomica(self):
         self.assertIn("gravar_atomico(", self.fonte)
