@@ -12,9 +12,9 @@
   notebook 12 rodaram no Databricks em 30/11, com o solver resolvendo onde a margem alvo é possível. Em 91 DU o
   COE do Ibovespa com 100% de proteção não fecha. O S&P 500 em reais ficou pronto em 30/11 e rodou no Databricks no
   mesmo dia: com 100% de proteção, fecha com participação acima de 100%. A conferência com os DIEs públicos (30/11)
-  achou de 3,2% a 3,9% do nominal por ano de prazo para custos e margem: os nossos 6% batem em 1,5 ano e ficam
-  baixos em 3 anos.
-  As decisões 1 e 6 da seção 8 foram tomadas em 25/11.
+  achou de 3,2% a 3,9% do nominal por ano de prazo para custos e margem: os 6% fixos batiam em 1,5 ano e ficavam
+  baixos em 3 anos. Desde 30/11, custos, reservas e margem alvo são cobrados por ano de prazo.
+  As decisões 1 e 6 da seção 8 foram tomadas em 25/11; a 3, em 30/11.
 - **Substitui:** a primeira versão deste plano (`PLANO_TABELAS_VAR_AMERICANO.md`, commit `73dbc8b`). Aquela versão
   tratava só das tabelas Delta, do VaR e do exercício americano.
 
@@ -402,7 +402,8 @@ O que foi decidido na implementação:
     passar de 0,01 bp no r, 1 bp no q ou 0,1 ponto de vol (na regra do 01, que confere a reconstrução).
 - **Widgets em %** (100 = 100%), com vírgula aceita. O prazo vem em DU ou pela data de vencimento (DU da B3 desde
   a data de mercado). O spread do emissor é digitado. O parâmetro a resolver é um destes: nenhum, participação,
-  proteção, cap ou strike.
+  proteção, cap ou strike. Desde 30/11, custos, reservas e margem alvo são em % ao ano de prazo (decisão 3 da
+  seção 8).
 - **Saída.**
   - O relatório em texto: rodada, mercado, vol em cada nível, custos, cascata digitada, solver e cascata
     resolvida, gregas por perna, DV01 nos maiores vértices e avisos.
@@ -562,7 +563,28 @@ Spread do emissor de 100 bp, como no caso base; entre parênteses, a vol ATMF ±
   da nossa superfície de 27/11/2026 (−0,32·ln(K/F)/√T, piso de 9%).
 - **Limites:** no B, o índice é o S&P 500 ESG, precificado com a vol do SPX. No E, o cupom é "mínimo de 40%", então
   a sobra é um teto. Spread de 0 bp tira de 2 a 4 pontos da sobra (A: 8,8%; D: 12,1%).
-- **Consequência:** a política de custos (decisão 3 da seção 8) deve ser por ano de prazo, e não um valor fixo.
+- **Consequência:** a política de custos (decisão 3 da seção 8) passou a ser por ano de prazo, em 30/11 (abaixo).
+
+**Custos e margem alvo por ano de prazo** (decisão do usuário em 30/11/2026, depois da conferência com os DIEs):
+- `estruturar(..., por_ano=True)`: custos de distribuição, custos operacionais, reservas e margem alvo vêm em
+  fração do nominal por ano de prazo. Cada rubrica, paga na emissão, vale a taxa × o prazo em anos (DU/252).
+  `custos_no_prazo` faz a conta e valida (cada taxa entre 0% e 100% ao ano; o total no prazo até 100%). Sem
+  `por_ano`, os valores continuam na emissão, como antes. O preço de emissão é sempre na emissão.
+- A `Decomposicao` guarda o prazo e dá a `margem_ao_ano`. O relatório mostra as duas formas (taxa ao ano e valor
+  na emissão), o alvo do solver como "1,5% a.a. × 1,5238 ano = 2,29%" e a margem por ano de prazo depois de cada
+  cascata. JSON no schema 5 (`custos.base`, `*_ao_ano`, `prazo_anos`; `decomposicao.margem_ao_ano`).
+- Notebook 12: os widgets passam a `custo_distribuicao_aa`, `custo_operacional_aa`, `reservas_aa` e
+  `margem_alvo_aa`. Padrões: distribuição 1,5%, operacional 0,25%, reservas 0,25% e margem 1,5%, todos ao ano.
+  Somam 3,5% ao ano, dentro dos 3,2% a 3,9% dos DIEs. A parte do emissor (2% ao ano) fica perto da do produto E
+  (cerca de 1,9%).
+- Efeito esperado nas rodadas de 30/11 (a participação é linear; contas sobre os números gravados):
+  - S&P 500 em reais, 384 DU (1,52 ano, sobra de 5,33%): sem cap, a participação vai de 104,98% para cerca de
+    110%; com cap de 20%, de 144,62% para cerca de 152%;
+  - S&P 500 em reais, 756 DU (3 anos, sobra de 10,5%): de 161,21% para cerca de 135%;
+  - Ibovespa, 91 DU (0,36 ano, sobra de 1,26% em vez de 6%): com cap de 20%, a participação possível passa de
+    zero para cerca de 62%.
+- Um custo fixo por emissão (registro, estruturação) fica de fora por ora. Se aparecer, entra como uma rubrica a
+  mais na emissão.
 - Fontes: DIEs do Santander e do BNP e lâminas do BTG, públicos nos sites dos emissores. O script e os textos
   extraídos estão em `_guiaClaude/` (fora do Git).
 
@@ -821,8 +843,9 @@ M3 pode andar em paralelo com M4. M6 pode andar em paralelo com M4 e M5.
 1. **Primeiro caso real.** Decidido em 25/11: capital protegido de 100% com participação no Ibovespa e cap, num prazo
    dentro da superfície confiável. Depois, o mesmo produto no S&P 500 em reais.
 2. **Spread de funding do emissor.** Começar com entrada manual. Mais tarde, uma curva de CDB ou LF do emissor.
-3. **Custos de distribuição e política de reservas.** Os DIEs públicos (A6, 30/11) mostram a distribuição de 0,75% a
-   2% ao ano e a sobra total de 3,2% a 3,9% ao ano. Proposta: custos e margem alvo por ano de prazo. Falta decidir.
+3. **Custos de distribuição e política de reservas.** Decidido em 30/11: custos, reservas e margem alvo por ano de
+   prazo (A6). Os DIEs públicos mostram a distribuição de 0,75% a 2% ao ano e a sobra total de 3,2% a 3,9% ao ano.
+   Padrões do notebook 12: 1,5% + 0,25% + 0,25% de custos e 1,5% de margem, ao ano.
 4. **Instrumentos de hedge permitidos** (seção D1).
 5. **Medida real da simulação do hedge:** drift, vol e modelo de juros.
 6. **Onde fica o código do COE.** Decidido em 25/11: subpacotes dentro do `ibov_barrier` (seção 5).

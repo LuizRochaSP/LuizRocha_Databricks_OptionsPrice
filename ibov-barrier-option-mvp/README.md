@@ -291,19 +291,19 @@ Em 24/11/2026: **309 testes, todos verdes**. Os testes de calendário, de curva 
 `exchange-calendars` e `lxml`, que estão no `pyproject.toml`. Os do dashboard precisam de Streamlit e Plotly
 (`dashboard/requirements.txt`). Quando falta uma dessas bibliotecas, esses testes são pulados ou não carregam.
 
-Na branch `feature/coe-pricing-risco` há mais 207 testes do COE: 57 em `test_produtos.py`, 28 em
-`test_coe_titulo.py`, 30 em `test_coe_estrutura.py`, 23 em `test_coe_solver.py`, 32 em `test_produtos_rodada.py`,
-20 em `test_produtos_spx.py` e 17 em `test_coe_estruturacao.py`. O total vai a 516.
+Na branch `feature/coe-pricing-risco` há mais 211 testes do COE: 57 em `test_produtos.py`, 28 em
+`test_coe_titulo.py`, 31 em `test_coe_estrutura.py`, 23 em `test_coe_solver.py`, 32 em `test_produtos_rodada.py`,
+20 em `test_produtos_spx.py` e 20 em `test_coe_estruturacao.py`. O total vai a 520.
 
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
 | `test_produtos.py` | 57 | interface de produtos do COE: adaptadores no mesmo número dos pricers, cenários vetoriais, carteira, Quanto e gregas por diferenças finitas |
 | `test_coe_titulo.py` | 28 | perna de título do COE: LTN com spread zero, CS01, DV01 por vértice, conversão entre % do CDI e spread |
-| `test_coe_estrutura.py` | 30 | COE como composição: termsheet e validação, payoff igual ao das pernas, Monte Carlo independente do payoff, decomposição do preço de emissão |
+| `test_coe_estrutura.py` | 31 | COE como composição: termsheet e validação, payoff igual ao das pernas, Monte Carlo independente do payoff, decomposição do preço de emissão e margem por ano de prazo |
 | `test_coe_solver.py` | 23 | solver da margem alvo: ida e volta em cada parâmetro livre, conta fechada da participação e da proteção, monotonicidade, casos inviável e de folga |
 | `test_produtos_rodada.py` | 32 | rodada aprovada (validação, SHA-256, backfill, falhas de integridade), estado de mercado do IBOV, vol por vencimento em ACT/365, limpeza dos pontos (fora do dinheiro, call que sobe com o strike), cobertura e as regressões do cap do A6 (24/11 e 27/11) |
 | `test_produtos_spx.py` | 20 | S&P 500 em reais: calendário da B3 estendido, curva DI longa do SPRD (igual à da `di_curve` no primeiro ano), forward/r/q do SPX, os dois relógios (DU/252 e ACT/365), COE Quanto contra a fórmula fechada e contra Monte Carlo na medida do dólar, estruturação e rodadas em disco |
-| `test_coe_estruturacao.py` | 17 | estruturação do notebook 12: decomposição, solver, gregas por perna, vols, cobertura e limpeza, avisos, relatório, JSON e estrutura do notebook (IBOV e S&P 500 em reais) |
+| `test_coe_estruturacao.py` | 20 | estruturação do notebook 12: decomposição, custos e margem alvo por ano de prazo, solver, gregas por perna, vols, cobertura e limpeza, avisos, relatório, JSON e estrutura do notebook (IBOV e S&P 500 em reais) |
 | `test_pricing.py` | 40 | motor Monte Carlo, validação das entradas, reprodutibilidade, gregas |
 | `test_markets_spx.py` | 30 | adaptador do S&P 500: normalização da ThetaData, prazos AM/PM, núcleo de vol idêntico ao do notebook 01, paridade, limpeza com problemas injetados |
 | `test_extensions.py` | 23 | rebate, binários Down, estruturas Knock-In, Range Accrual, Double Touch |

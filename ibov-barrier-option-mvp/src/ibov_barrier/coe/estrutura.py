@@ -330,6 +330,8 @@ class Decomposicao:
     """Decomposição do preço de emissão, em R$. `percentuais()` dá as mesmas rubricas em fração do nominal.
 
     preço de emissão = título + opções + custos de distribuição + custos operacionais + reservas + margem
+
+    Todas as rubricas são valores na emissão. `prazo` (anos DU/252) só serve para dar a margem por ano de prazo.
     """
 
     nominal: float
@@ -341,6 +343,7 @@ class Decomposicao:
     reservas: float
     taxa_emissor: float          # taxa efetiva anual do emissor no vencimento (DI pré + spread)
     spread_emissor_bp: float
+    prazo: float | None = None   # anos DU/252 até o vencimento
 
     @property
     def custos(self) -> float:
@@ -354,6 +357,11 @@ class Decomposicao:
     @property
     def margem(self) -> float:
         return self.preco_emissao - self.valor_justo - self.custos - self.reservas
+
+    @property
+    def margem_ao_ano(self) -> float | None:
+        """Margem em fração do nominal por ano de prazo (margem / nominal / prazo); `None` sem prazo."""
+        return None if not self.prazo else self.margem / self.nominal / self.prazo
 
     @property
     def viavel(self) -> bool:
@@ -379,7 +387,8 @@ class Decomposicao:
     def como_dict(self) -> dict[str, float]:
         """R$ e frações do nominal, para relatório e JSON: {"titulo": ..., "titulo_pct": ..., ...}."""
         saida = {"nominal": self.nominal, "valor_justo": self.valor_justo, "taxa_emissor": self.taxa_emissor,
-                 "spread_emissor_bp": self.spread_emissor_bp}
+                 "spread_emissor_bp": self.spread_emissor_bp, "prazo_anos": self.prazo,
+                 "margem_ao_ano": self.margem_ao_ano}
         for campo, _ in self._RUBRICAS:
             saida[campo] = getattr(self, campo)
             saida[f"{campo}_pct"] = getattr(self, campo) / self.nominal
@@ -464,4 +473,5 @@ class COE(Composicao):
             reservas=reservas * ts.nominal,
             taxa_emissor=titulo.taxa_emissor(estado),
             spread_emissor_bp=float(estado.spread_emissor_bp),
+            prazo=float(ts.vencimento),
         )

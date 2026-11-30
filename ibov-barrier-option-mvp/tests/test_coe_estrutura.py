@@ -322,6 +322,15 @@ class TestDecomposicao(unittest.TestCase):
         for chave in ("titulo", "titulo_pct", "opcoes_pct", "margem", "margem_pct", "valor_justo", "taxa_emissor"):
             self.assertIn(chave, dados)
         self.assertAlmostEqual(dados["margem_pct"], self.d.margem / 1_000_000.0, places=14)
+        self.assertEqual(dados["prazo_anos"], 1.0)
+        self.assertAlmostEqual(dados["margem_ao_ano"], self.d.margem_ao_ano, places=14)
+
+    def test_margem_ao_ano(self):
+        self.assertEqual(self.d.prazo, 1.0)
+        self.assertAlmostEqual(self.d.margem_ao_ano, self.d.margem / 1_000_000.0, places=14)
+        d2 = COE(_ts(nominal=1_000_000.0, vencimento=2.5)).decompor(self.e, custo_distribuicao=0.03)
+        self.assertAlmostEqual(d2.margem_ao_ano, d2.margem / 1_000_000.0 / 2.5, places=14)
+        self.assertIsNone(replace(d2, prazo=None).margem_ao_ano)
 
     def test_validacao(self):
         for campos in (dict(custo_distribuicao=3.0), dict(reservas=-0.01), dict(preco_emissao=0.0),

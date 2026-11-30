@@ -42,6 +42,11 @@
 # MAGIC
 # MAGIC **Widgets em %** (100 = 100%). O spread do emissor sobre o DI é digitado (decisão 2 da seção 8 do plano).
 # MAGIC
+# MAGIC **Custos, reservas e margem alvo por ano de prazo** (decisão 3 da seção 8, 30/11/2026). Cada rubrica, paga na
+# MAGIC emissão, vale a taxa ao ano × o prazo em anos (DU/252): 1,5% a.a. num COE de 3 anos são 4,5% do nominal. Os
+# MAGIC padrões (distribuição 1,5%, operacional 0,25%, reservas 0,25% e margem 1,5%, todos ao ano: 3,5% a.a.) ficam
+# MAGIC dentro dos 3,2% a 3,9% a.a. que os COEs públicos de S&P 500 em reais deixam para custos e margem (DIEs, A6).
+# MAGIC
 # MAGIC Grava `COE_estruturacao_<carimbo>.json` na pasta de resultados (gravação atômica) e imprime o relatório para
 # MAGIC enviar.
 
@@ -71,12 +76,12 @@ dbutils.widgets.text("cap", "20", "Cap (%; vazio = sem cap)")
 dbutils.widgets.text("strike", "100", "Strike (% de S0)")
 dbutils.widgets.text("spread_bp", "100", "Spread do emissor sobre o DI (bp)")
 dbutils.widgets.text("preco_emissao", "100", "Preço de emissão (%)")
-dbutils.widgets.text("custo_distribuicao", "3", "Custo de distribuição (%)")
-dbutils.widgets.text("custo_operacional", "0.5", "Custo operacional (%)")
-dbutils.widgets.text("reservas", "0.5", "Reservas (%)")
+dbutils.widgets.text("custo_distribuicao_aa", "1.5", "Custo de distribuição (% ao ano de prazo)")
+dbutils.widgets.text("custo_operacional_aa", "0.25", "Custo operacional (% ao ano de prazo)")
+dbutils.widgets.text("reservas_aa", "0.25", "Reservas (% ao ano de prazo)")
 dbutils.widgets.dropdown("resolver", "nenhum", ["nenhum", "participacao", "protecao", "cap", "strike"],
                          "Parâmetro a resolver")
-dbutils.widgets.text("margem_alvo", "2", "Margem alvo (%)")
+dbutils.widgets.text("margem_alvo_aa", "1.5", "Margem alvo (% ao ano de prazo)")
 dbutils.widgets.dropdown("gravar", "sim", ["sim", "não"], "Gravar o JSON da estruturação")
 
 # COMMAND ----------
@@ -148,13 +153,14 @@ def percentual(nome: str) -> float | None:
 
 PARAMETRO = dbutils.widgets.get("resolver")
 PARAMETRO = None if PARAMETRO == "nenhum" else PARAMETRO
-MARGEM_ALVO = percentual("margem_alvo") if PARAMETRO else None
+# Custos, reservas e margem alvo por ano de prazo; o preço de emissão é na emissão.
+MARGEM_ALVO = percentual("margem_alvo_aa") if PARAMETRO else None
 if PARAMETRO and MARGEM_ALVO is None:
     raise ValueError("Informe a margem alvo para resolver o parâmetro.")
 CUSTOS = dict(preco_emissao=obrigatorio("preco_emissao") / 100.0,
-              custo_distribuicao=obrigatorio("custo_distribuicao") / 100.0,
-              custo_operacional=obrigatorio("custo_operacional") / 100.0,
-              reservas=obrigatorio("reservas") / 100.0)
+              custo_distribuicao=obrigatorio("custo_distribuicao_aa") / 100.0,
+              custo_operacional=obrigatorio("custo_operacional_aa") / 100.0,
+              reservas=obrigatorio("reservas_aa") / 100.0)
 SPREAD_BP = obrigatorio("spread_bp")
 print("Código de:", SRC, "| resultados em:", results_root, "| ativo:", ATIVO)
 
@@ -275,7 +281,12 @@ print("Vencimento mais longo que cobre strike e cap:", prazo_por_cobertura(super
 
 # COMMAND ----------
 
-est = estruturar(termsheet, estado, parametro=PARAMETRO, margem_alvo=MARGEM_ALVO, avisos=avisos_rodada, **CUSTOS)
+est = estruturar(termsheet, estado, parametro=PARAMETRO, margem_alvo=MARGEM_ALVO, por_ano=True, avisos=avisos_rodada,
+                 **CUSTOS)
+c = est.custos
+print(f"Prazo {c['prazo_anos']:.4f} ano(s) DU/252 | na emissão: distribuição {c['custo_distribuicao']:.4%}, operacional "
+      f"{c['custo_operacional']:.4%}, reservas {c['reservas']:.4%}"
+      + ("" if c["margem_alvo"] is None else f", margem alvo {c['margem_alvo']:.4%}"))
 
 
 def cascata(d):
@@ -301,7 +312,7 @@ display(pd.DataFrame({"DU": [int(du) for du in est.dv01_vertices], "DV01 (R$ por
 agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
 if dbutils.widgets.get("gravar") == "sim":
     destino = results_root / f"COE_estruturacao_{agora:%Y%m%d_%H%M%S}.json"
-    payload = {"schema_version": 4, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
+    payload = {"schema_version": 5, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
                "ativo": ATIVO, **proveniencia, CHAVE_CONFERENCIA: conferencia, "estruturacao": est.como_dict()}
     gravar_atomico(destino, json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
     print("Gravado:", destino.name)

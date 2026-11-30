@@ -1,9 +1,13 @@
 """Uma rodada de estruturação (etapa A5 do plano de COE): o que o notebook 12 calcula, grava e reporta.
 
-    est = estruturar(ts, estado, custo_distribuicao=0.03, reservas=0.005, parametro="participacao",
-                     margem_alvo=0.02)
+    est = estruturar(ts, estado, custo_distribuicao=0.015, custo_operacional=0.0025, reservas=0.0025,
+                     parametro="participacao", margem_alvo=0.015, por_ano=True)
     print(est.texto(proveniencia=rodada.proveniencia()))
 
+- Custos, reservas e margem alvo: por ano de prazo (`por_ano=True`, a política decidida em 30/11/2026) ou valores
+  totais. Por ano, cada rubrica vale taxa × prazo (anos DU/252) do nominal, paga na emissão: é como o mercado cobra.
+  Os DIEs públicos de COEs de S&P 500 em reais declaram a distribuição de 0,75% a 2% ao ano e deixam de 3,2% a 3,9%
+  ao ano para custos e margem (conferência do A6). O relatório mostra as duas formas.
 - A decomposição do termsheet como foi digitado.
 - O solver, quando há parâmetro e margem alvo: o termsheet resolvido e a decomposição dele (ou, fora do alcance, a
   do extremo mais próximo, com a mensagem do solver).
@@ -30,15 +34,19 @@ from datetime import date, datetime
 
 import numpy as np
 
-from ibov_barrier.coe.estrutura import COE, Decomposicao, TermsheetBase, _pct
+from ibov_barrier.coe.estrutura import COE, Decomposicao, TermsheetBase, _finito_positivo, _fracao, _pct
 from ibov_barrier.coe.solver import Solucao, resolver
 from ibov_barrier.coe.titulo import percentual_cdi_de_spread
 from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas
 from ibov_barrier.produtos.mercado import EstadoMercado
 
 # 2 (A6): vol cotada e do pricer, regra por vencimento, cobertura; 3: limpeza dos pontos; 4: S&P 500 em reais
-# (termsheet.quanto, mercado.quanto, DV01 por moeda nas gregas).
-SCHEMA_ESTRUTURACAO = 4
+# (termsheet.quanto, mercado.quanto, DV01 por moeda nas gregas); 5: custos e margem por ano de prazo (custos.base,
+# *_ao_ano, prazo_anos; decomposicao.prazo_anos e margem_ao_ano).
+SCHEMA_ESTRUTURACAO = 5
+
+# Rubricas de custo que podem vir por ano de prazo (a margem alvo também).
+_RUBRICAS_DE_CUSTO = ("custo_distribuicao", "custo_operacional", "reservas")
 
 
 LIMPEZA_DA_SUPERFICIE = ("só opções fora do dinheiro; sai o menor conjunto de pontos para a call não subir com o "
@@ -52,6 +60,12 @@ def _br(x: float, casas: int = 2) -> str:
 
 def _brl(x: float) -> str:
     return ("-R$ " if x < 0 else "R$ ") + _br(abs(x))
+
+
+def _anos(t: float) -> str:
+    """1.5238 -> '1,5238 ano'; 3.0 -> '3 anos'."""
+    numero = _br(t, 4).rstrip("0").rstrip(",")
+    return f"{numero} {'ano' if t < 2 else 'anos'}"
 
 
 @dataclass(frozen=True)
@@ -134,7 +148,31 @@ class Estruturacao:
 
     def _cascata(self, d: Decomposicao) -> list[str]:
         largura = max(len(rotulo) for rotulo, _, _ in d.linhas())
-        return [f"  {rotulo:<{largura}}  {_brl(reais):>20}  {_pct(fracao):>8}" for rotulo, reais, fracao in d.linhas()]
+        linhas = [f"  {rotulo:<{largura}}  {_brl(reais):>20}  {_pct(fracao):>8}" for rotulo, reais, fracao in d.linhas()]
+        if d.margem_ao_ano is not None:
+            linhas.append(f"  Margem por ano de prazo: {_pct(d.margem_ao_ano)} a.a. ({_anos(d.prazo)})")
+        return linhas
+
+    def _linha_custos(self) -> str:
+        c = self.custos
+        total = sum(c[campo] for campo in _RUBRICAS_DE_CUSTO)
+        if c.get("base") == "ao_ano":
+            partes = ", ".join(f"{rotulo} {_pct(c[f'{campo}_ao_ano'])} a.a. = {_pct(c[campo])}" for campo, rotulo in
+                               zip(_RUBRICAS_DE_CUSTO, ("distribuição", "operacional", "reservas")))
+            return (f"Custos por ano de prazo (% do nominal, pagos na emissão; prazo de {_anos(c['prazo_anos'])}): "
+                    f"{partes}; total {_pct(total / c['prazo_anos'])} a.a. = {_pct(total)}; preço de emissão "
+                    f"{_pct(c['preco_emissao'])}")
+        ao_ano = f" (total {_pct(total)}, ou {_pct(total / c['prazo_anos'])} a.a. no prazo)" if c.get("prazo_anos") else ""
+        return (f"Custos (% do nominal): distribuição {_pct(c['custo_distribuicao'])}, operacional "
+                f"{_pct(c['custo_operacional'])}, reservas {_pct(c['reservas'])}{ao_ano}; preço de emissão "
+                f"{_pct(c['preco_emissao'])}")
+
+    def _alvo(self, s: Solucao) -> str:
+        """'2,5%' ou, por ano de prazo, '1,5% a.a. × 1,5238 ano = 2,29%'."""
+        c = self.custos
+        if c.get("base") == "ao_ano" and c.get("margem_alvo_ao_ano") is not None:
+            return f"{_pct(c['margem_alvo_ao_ano'])} a.a. × {_anos(c['prazo_anos'])} = {_pct(s.margem_alvo)}"
+        return _pct(s.margem_alvo)
 
     def texto(self, *, proveniencia: dict | None = None, agora: datetime | None = None) -> str:
         """Relatório em texto para enviar (o padrão dos notebooks: abre com o título e fecha com FIM)."""
@@ -181,16 +219,13 @@ class Estruturacao:
                               f"{entra}")
             prazo = "nenhum" if self.prazo_cobertura is None else f"{self.prazo_cobertura} DU"
             linhas.append(f"  Vencimento mais longo que cobre {' e '.join(rotulos)}: {prazo}")
-        c = self.custos
-        linhas.append(f"Custos (% do nominal): distribuição {_pct(c['custo_distribuicao'])}, operacional "
-                      f"{_pct(c['custo_operacional'])}, reservas {_pct(c['reservas'])}; preço de emissão "
-                      f"{_pct(c['preco_emissao'])}")
+        linhas.append(self._linha_custos())
         linhas += ["", f"Termsheet digitado: {ts.descricao()} | nominal {_brl(ts.nominal)}",
                    "Decomposição (R$ e % do nominal):", *self._cascata(d)]
 
         if self.solucao is not None:
             s = self.solucao
-            linhas += ["", f"Solver: {s.rotulo} para margem de {_pct(s.margem_alvo)} -> {s.situacao} ({s.metodo}; a "
+            linhas += ["", f"Solver: {s.rotulo} para margem de {self._alvo(s)} -> {s.situacao} ({s.metodo}; a "
                            f"margem vai de {_pct(s.margem_minima)} a {_pct(s.margem_maxima)} no intervalo)",
                        f"  {s.mensagem}"]
             titulo = "Termsheet resolvido" if s.viavel else "Extremo mais próximo do alvo"
@@ -329,22 +364,58 @@ def _avisos(ts: TermsheetBase, estado: EstadoMercado, vols, solucao) -> list[str
     return avisos
 
 
+def custos_no_prazo(prazo: float, *, preco_emissao: float = 1.0, custo_distribuicao: float = 0.0,
+                    custo_operacional: float = 0.0, reservas: float = 0.0, margem_alvo: float | None = None,
+                    por_ano: bool = False) -> dict:
+    """Custos, reservas e margem alvo na emissão e por ano de prazo, a partir do que foi digitado.
+
+    - `por_ano=True`: custos, reservas e margem alvo vêm em fração do nominal por ano de prazo; o valor na emissão é
+      taxa × `prazo` (anos DU/252). `por_ano=False`: vêm em fração do nominal, valores na emissão.
+    - O preço de emissão é sempre na emissão.
+
+    Devolve {"base", "prazo_anos", "preco_emissao", "custo_distribuicao", ..., "custo_distribuicao_ao_ano", ...,
+    "margem_alvo", "margem_alvo_ao_ano"}: os valores na emissão vão para `COE.decompor` e `resolver`.
+    """
+    _finito_positivo("prazo", prazo)
+    digitados = dict(custo_distribuicao=custo_distribuicao, custo_operacional=custo_operacional, reservas=reservas)
+    fator = prazo if por_ano else 1.0
+    saida = {"base": "ao_ano" if por_ano else "total", "prazo_anos": float(prazo), "preco_emissao": preco_emissao}
+    for campo, valor in digitados.items():
+        if por_ano:
+            _fracao(f"{campo} ao ano", valor, 0.0, 1.0)
+            if valor * prazo > 1.0:
+                raise ValueError(f"{campo}: {_pct(valor)} ao ano × {_anos(prazo)} passa de 100% do nominal")
+        saida[campo] = valor * fator
+        saida[f"{campo}_ao_ano"] = valor * fator / prazo
+    if margem_alvo is None:
+        saida["margem_alvo"] = saida["margem_alvo_ao_ano"] = None
+    else:
+        if por_ano:
+            _fracao("margem_alvo ao ano", margem_alvo, -1.0, 1.0)
+        saida["margem_alvo"] = margem_alvo * fator
+        saida["margem_alvo_ao_ano"] = margem_alvo * fator / prazo
+    return saida
+
+
 def estruturar(termsheet: TermsheetBase, estado: EstadoMercado, *, preco_emissao: float = 1.0,
                custo_distribuicao: float = 0.0, custo_operacional: float = 0.0, reservas: float = 0.0,
-               parametro: str | None = None, margem_alvo: float | None = None,
+               parametro: str | None = None, margem_alvo: float | None = None, por_ano: bool = False,
                avisos: tuple[str, ...] | list[str] = ()) -> Estruturacao:
     """Decomposição, solver (se `parametro` e `margem_alvo`), gregas iniciais, vols e avisos.
 
-    Percentuais em fração do nominal. `avisos`: os da rodada (data de mercado, ressalvas), somados aos daqui.
+    Percentuais em fração do nominal. Com `por_ano=True`, custos, reservas e margem alvo são por ano de prazo
+    (`custos_no_prazo`). `avisos`: os da rodada (data de mercado, ressalvas), somados aos daqui.
     """
     if (parametro is None) != (margem_alvo is None):
         raise ValueError("informe parametro e margem_alvo juntos (ou nenhum dos dois)")
-    custos = dict(preco_emissao=preco_emissao, custo_distribuicao=custo_distribuicao,
-                  custo_operacional=custo_operacional, reservas=reservas)
+    custos = custos_no_prazo(termsheet.vencimento, preco_emissao=preco_emissao, custo_distribuicao=custo_distribuicao,
+                             custo_operacional=custo_operacional, reservas=reservas, margem_alvo=margem_alvo,
+                             por_ano=por_ano)
+    na_emissao = {campo: custos[campo] for campo in ("preco_emissao", *_RUBRICAS_DE_CUSTO)}
     coe = COE(termsheet)
-    decomposicao = coe.decompor(estado, **custos)
-    solucao = None if parametro is None else resolver(termsheet, estado, parametro, margem_alvo=margem_alvo,
-                                                      **custos)
+    decomposicao = coe.decompor(estado, **na_emissao)
+    solucao = None if parametro is None else resolver(termsheet, estado, parametro,
+                                                      margem_alvo=custos["margem_alvo"], **na_emissao)
     final = solucao.termsheet if solucao is not None and solucao.viavel else termsheet
     coe_final = COE(final)
     pernas = {"COE": coe_final, "Título": coe_final.titulo(), "Opções": coe_final.opcoes()}

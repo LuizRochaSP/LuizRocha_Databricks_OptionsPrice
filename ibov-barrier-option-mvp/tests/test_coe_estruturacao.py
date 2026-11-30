@@ -22,7 +22,7 @@ import numpy as np
 from tests.test_produtos_rodada import HAS_DEPS, SPOT, _gravar_rodada
 
 if HAS_DEPS:
-    from ibov_barrier.coe import COE, Participacao, estruturar, percentual_cdi_de_spread
+    from ibov_barrier.coe import COE, Participacao, custos_no_prazo, estruturar, percentual_cdi_de_spread
     from ibov_barrier.produtos import CurvaPlana, EstadoMercado, MercadoAtivo, estado_ibov, ultima_rodada_aprovada
 
 NOTEBOOK = Path(__file__).resolve().parents[1] / "databricks" / "rotinas" / "12_coe_estruturacao.py"
@@ -156,6 +156,56 @@ class TestEstruturar(unittest.TestCase):
         self.assertTrue(all(c["call_subia"] == 0 and c["dentro_do_dinheiro"] == 0 for c in
                             estruturar(_ts(), self.e, **CUSTOS).cobertura))
 
+    def test_custos_e_margem_por_ano_de_prazo(self):
+        # Prazo de 0,75 ano: 1,5% a.a. de distribuição são 1,125% do nominal na emissão.
+        ao_ano = dict(custo_distribuicao=0.015, custo_operacional=0.0025, reservas=0.0025)
+        est = estruturar(_ts(), self.e, parametro="participacao", margem_alvo=0.015, por_ano=True, **ao_ano)
+        ref = estruturar(_ts(), self.e, parametro="participacao", margem_alvo=0.015 * 0.75,
+                         **{k: v * 0.75 for k, v in ao_ano.items()})
+        c = est.custos
+        self.assertEqual((c["base"], c["prazo_anos"]), ("ao_ano", 0.75))
+        for campo, valor in ao_ano.items():
+            self.assertAlmostEqual(c[campo], valor * 0.75, places=15)
+            self.assertAlmostEqual(c[f"{campo}_ao_ano"], valor, places=15)
+        self.assertAlmostEqual(c["margem_alvo"], 0.01125, places=15)
+        self.assertAlmostEqual(c["margem_alvo_ao_ano"], 0.015, places=15)
+        self.assertAlmostEqual(est.decomposicao.margem, ref.decomposicao.margem, places=6)
+        self.assertAlmostEqual(est.solucao.valor, ref.solucao.valor, places=10)
+        self.assertAlmostEqual(est.decomposicao_final.margem, 0.01125 * 1_000_000.0, delta=1e-4)
+        self.assertAlmostEqual(est.decomposicao_final.margem_ao_ano, 0.015, places=10)
+        self.assertEqual(ref.custos["base"], "total")
+        self.assertAlmostEqual(ref.custos["custo_distribuicao_ao_ano"], 0.015, places=15)
+        texto = est.texto()
+        for trecho in ("Custos por ano de prazo (% do nominal, pagos na emissão; prazo de 0,75 ano): distribuição "
+                       "1,5% a.a. = ", "total 2% a.a. = 1,5%", "Solver: participação para margem de 1,5% a.a. × 0,75 "
+                       "ano = ", "Margem por ano de prazo: 1,5% a.a. (0,75 ano)"):
+            self.assertIn(trecho, texto)
+        self.assertIn("(total 1,5%, ou 2% a.a. no prazo)", ref.texto())
+        dados = json.loads(json.dumps(est.como_dict(), allow_nan=False))
+        self.assertEqual(dados["custos"]["base"], "ao_ano")
+        self.assertAlmostEqual(dados["custos"]["margem_alvo_ao_ano"], 0.015, places=15)
+        self.assertAlmostEqual(dados["decomposicao_final"]["margem_ao_ano"], 0.015, places=10)
+        self.assertEqual(dados["decomposicao"]["prazo_anos"], 0.75)
+
+    def test_custos_no_prazo(self):
+        c = custos_no_prazo(3.0, custo_distribuicao=0.015, reservas=0.0025, margem_alvo=0.015, por_ano=True)
+        self.assertAlmostEqual(c["custo_distribuicao"], 0.045, places=15)
+        self.assertAlmostEqual(c["reservas"], 0.0075, places=15)
+        self.assertEqual(c["custo_operacional"], 0.0)
+        self.assertAlmostEqual(c["margem_alvo"], 0.045, places=15)
+        total = custos_no_prazo(2.0, custo_distribuicao=0.03)
+        self.assertEqual((total["base"], total["custo_distribuicao"], total["custo_distribuicao_ao_ano"]),
+                         ("total", 0.03, 0.015))
+        self.assertIsNone(total["margem_alvo"])
+        self.assertIsNone(total["margem_alvo_ao_ano"])
+        with self.assertRaisesRegex(ValueError, "passa de 100% do nominal"):
+            custos_no_prazo(3.0, custo_distribuicao=0.4, por_ano=True)
+        for campos in (dict(reservas=-0.001), dict(custo_operacional=float("nan")), dict(margem_alvo=1.5)):
+            with self.subTest(**campos), self.assertRaises(ValueError):
+                custos_no_prazo(1.0, por_ano=True, **campos)
+        with self.assertRaises(ValueError):
+            custos_no_prazo(0.0)
+
     def test_parametro_e_margem_juntos(self):
         with self.assertRaises(ValueError):
             estruturar(_ts(), self.e, parametro="cap")
@@ -184,7 +234,7 @@ class TestEstruturar(unittest.TestCase):
         self.assertAlmostEqual(dados["decomposicao_final"]["margem_pct"], 0.02, places=10)
         self.assertEqual(set(dados["gregas"]), {"COE", "Título", "Opções"})
         self.assertEqual(dados["market_date"], "2025-11-24")
-        self.assertEqual(dados["schema_version"], 4)
+        self.assertEqual(dados["schema_version"], 5)
         self.assertEqual(dados["superficie"]["prazo_por_cobertura_du"], 252)
         self.assertEqual(len(dados["superficie"]["vencimentos"]), 4)
         self.assertEqual(set(dados["mercado"]["vols"][0]), {"rotulo", "nivel", "fracao", "vol", "regra", "vol_pricer",
@@ -220,7 +270,7 @@ class TestNotebook12(unittest.TestCase):
         self.assertIn('"vol no strike (regra do 01)": 1e-3', self.fonte)
         self.assertIn("superficie.cobertura()", self.fonte)
         self.assertIn("prazo_por_cobertura(superficie, niveis_termsheet)", self.fonte)
-        self.assertIn('"schema_version": 4', self.fonte)
+        self.assertIn('"schema_version": 5', self.fonte)
 
     def test_caminho_do_spx_em_reais(self):
         self.assertIn('dbutils.widgets.dropdown("ativo", "ibov", ["ibov", "spx"]', self.fonte)
@@ -229,6 +279,13 @@ class TestNotebook12(unittest.TestCase):
                        "conferir_curva_di(curva_brl", "quanto=QUANTO", "dias_uteis_b3(DATA_EMISSAO",
                        'expected_market_date(market=BOLSA)', "CHAVE_CONFERENCIA: conferencia"):
             self.assertIn(trecho, self.fonte)
+
+    def test_custos_por_ano_de_prazo(self):
+        for widget in ('"custo_distribuicao_aa", "1.5"', '"custo_operacional_aa", "0.25"', '"reservas_aa", "0.25"',
+                       '"margem_alvo_aa", "1.5"'):
+            self.assertIn(f"dbutils.widgets.text({widget}", self.fonte)
+        self.assertIn("por_ano=True", self.fonte)
+        self.assertNotIn('dbutils.widgets.text("custo_distribuicao",', self.fonte)
 
     def test_relatorio_e_gravacao_atomica(self):
         self.assertIn("gravar_atomico(", self.fonte)
