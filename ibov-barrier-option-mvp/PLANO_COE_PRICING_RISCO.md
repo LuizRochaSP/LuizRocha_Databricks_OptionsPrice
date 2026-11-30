@@ -11,8 +11,9 @@
   nos pontos (call subindo com o strike), tratada também em 29/11 com a limpeza dos pontos. As três rodadas do
   notebook 12 rodaram no Databricks em 30/11, com o solver resolvendo onde a margem alvo é possível. Em 91 DU o
   COE do Ibovespa com 100% de proteção não fecha. O S&P 500 em reais ficou pronto em 30/11 e rodou no Databricks no
-  mesmo dia: com 100% de proteção, fecha com participação acima de 100%. Falta a conferência da margem com os DIEs
-  públicos.
+  mesmo dia: com 100% de proteção, fecha com participação acima de 100%. A conferência com os DIEs públicos (30/11)
+  achou de 3,2% a 3,9% do nominal por ano de prazo para custos e margem: os nossos 6% batem em 1,5 ano e ficam
+  baixos em 3 anos.
   As decisões 1 e 6 da seção 8 foram tomadas em 25/11.
 - **Substitui:** a primeira versão deste plano (`PLANO_TABELAS_VAR_AMERICANO.md`, commit `73dbc8b`). Aquela versão
   tratava só das tabelas Delta, do VaR e do exercício americano.
@@ -530,6 +531,41 @@ Rodada no Databricks em 30/11 (pasta de teste no `e5f7b4d`; SPX de 27/11, aprova
   abertura (T de 566,73 dias) e o COE vence no fim do mesmo dia (567 dias). A vol é a do vencimento; só o rótulo
   engana.
 
+**Conferência com os DIEs públicos** (30/11/2026). Cinco COEs de S&P 500 em reais (sem câmbio) com DIE completo,
+precificados no motor (título + opções Quanto, `Participacao` com `quanto="USDBRL"`) no mercado da data de cada um. A
+"sobra" é 100% − título − opções: o que o emissor tem para distribuição, custos operacionais, reservas e margem. No
+nosso caso base ela é de 6% (4% de custos e reservas + 2% de margem).
+
+| | Emissor, data do DIE | Termos | DU | DI pré | Título | Opções | Sobra | Sobra por ano |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Santander, 12/09/2022 | 100% + 120% da alta, 3 anos | 743 | 11,50% | 70,66% | 18,70% | 10,6% (9,3 a 12,0) | 3,6% |
+| B | Santander, 01/08/2023 | 100% + 110% da alta do S&P 500 ESG, 3 anos | 744 | 10,10% | 73,29% | 17,12% | 9,6% (8,3 a 10,9) | 3,3% |
+| C | Santander, 05/07/2022 | máx(152,71%, S&P final/inicial), 5 anos | 1.238 | 12,64% | 81,48% | 3,00% | 15,5% (14,5 a 16,4) | 3,2% |
+| D | Santander, 20/02/2025 | máx(166%, S&P final/inicial), 5 anos | 1.231 | 14,36% | 82,61% | 1,69% | 15,7% (14,9 a 16,4) | 3,2% |
+| E | BNP, 06/12/2024 | 100% + máx(40%, \|variação\|), 4 anos | 993 | 14,48% | 79,41% | 5,15% | 15,5% (14,0 a 16,8) | 3,9% |
+
+Spread do emissor de 100 bp, como no caso base; entre parênteses, a vol ATMF ±2 pontos.
+- **Resultado:** os COEs públicos deixam de 3,2% a 3,9% do nominal por ano de prazo, ou de 10% a 16% no total.
+  - Em 1,5 ano (384 DU), os nossos 6% dão 3,9% ao ano, dentro da faixa: passa na conferência.
+  - Em 3 anos (756 DU), os mesmos 6% dão 2% ao ano, metade do mercado. Por isso os 161% de participação saem
+    generosos. Com 10% de sobra, a participação de 3 anos cairia para cerca de 138%.
+  - No mercado de 12/09/2022, a nossa regra (6% de sobra) pagaria cerca de 150% no produto A (140% a 162% na faixa
+    de vol). O DIE pagou 120%.
+- **Remuneração do distribuidor declarada:** BNP, até 2% ao ano (E, via Ativa) e até 0,75% ao ano (COE de Nasdaq-100
+  de 2024, via Itaú Corretora); BTG, até 1% ao ano (3 anos, 2024) e até 2% ao ano (5 anos, 2022), paga na emissão.
+  O modelo de DIE do Santander deixa o campo em branco ("[Fee Banco CVM 179]"). No E, o único com as duas
+  informações, a distribuição leva até 2% dos 3,9% ao ano; o resto, cerca de 1,9% ao ano, fica com o emissor
+  (margem, custo de hedge e reservas).
+- **Mercado de cada data:** o DI pré sai do próprio DIE (no Santander, o custo de oportunidade ao ano somado à
+  rentabilidade mínima; no BNP, o CDI do período). r USD, dividendos, vol do câmbio (14% a 16%) e correlação (−0,25)
+  são aproximações da época. A vol ATMF (18% a 22%) é estimativa, sem superfície histórica; o smile tem a inclinação
+  da nossa superfície de 27/11/2026 (−0,32·ln(K/F)/√T, piso de 9%).
+- **Limites:** no B, o índice é o S&P 500 ESG, precificado com a vol do SPX. No E, o cupom é "mínimo de 40%", então
+  a sobra é um teto. Spread de 0 bp tira de 2 a 4 pontos da sobra (A: 8,8%; D: 12,1%).
+- **Consequência:** a política de custos (decisão 3 da seção 8) deve ser por ano de prazo, e não um valor fixo.
+- Fontes: DIEs do Santander e do BNP e lâminas do BTG, públicos nos sites dos emissores. O script e os textos
+  extraídos estão em `_guiaClaude/` (fora do Git).
+
 Proposta original:
 - **O caso:** capital protegido de 100% com participação no Ibovespa e cap, ou seja, título + call spread.
 - **Por que este:** é o mais simples, tem fórmula fechada e exercita título, opções, margem e solver.
@@ -785,7 +821,8 @@ M3 pode andar em paralelo com M4. M6 pode andar em paralelo com M4 e M5.
 1. **Primeiro caso real.** Decidido em 25/11: capital protegido de 100% com participação no Ibovespa e cap, num prazo
    dentro da superfície confiável. Depois, o mesmo produto no S&P 500 em reais.
 2. **Spread de funding do emissor.** Começar com entrada manual. Mais tarde, uma curva de CDB ou LF do emissor.
-3. **Custos de distribuição e política de reservas.**
+3. **Custos de distribuição e política de reservas.** Os DIEs públicos (A6, 30/11) mostram a distribuição de 0,75% a
+   2% ao ano e a sobra total de 3,2% a 3,9% ao ano. Proposta: custos e margem alvo por ano de prazo. Falta decidir.
 4. **Instrumentos de hedge permitidos** (seção D1).
 5. **Medida real da simulação do hedge:** drift, vol e modelo de juros.
 6. **Onde fica o código do COE.** Decidido em 25/11: subpacotes dentro do `ibov_barrier` (seção 5).
