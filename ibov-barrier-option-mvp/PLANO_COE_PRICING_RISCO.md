@@ -2,7 +2,8 @@
 
 - **Branch:** `feature/coe-pricing-risco`
   - criada a partir do `main` em `c952c71`;
-  - renomeada de `feature/tabelas-var-americano` em 25/11/2026.
+  - renomeada de `feature/tabelas-var-americano` em 25/11/2026;
+  - marcos M1 e M2 (A1 a A6) no `main` em 30/11/2026, num merge só.
 - **Data:** 25/11/2026
 - **Situação:** A1 (interface de produto e adaptadores), A2 (perna de título) e A3 (termsheet, COE e decomposição
   do preço de emissão) implementados em 25/11/2026; A4 (solver da margem alvo) e A5 (notebook 12) em 26/11/2026.
@@ -850,8 +851,8 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 
 | Marco | Conteúdo | Depende de | Pronto quando |
 | :--- | :--- | :--- | :--- |
-| M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número |
-| M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida |
+| M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
+| M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro |
 | M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada |
 | M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |

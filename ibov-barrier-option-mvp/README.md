@@ -291,9 +291,9 @@ Em 24/11/2026: **309 testes, todos verdes**. Os testes de calendário, de curva 
 `exchange-calendars` e `lxml`, que estão no `pyproject.toml`. Os do dashboard precisam de Streamlit e Plotly
 (`dashboard/requirements.txt`). Quando falta uma dessas bibliotecas, esses testes são pulados ou não carregam.
 
-Na branch `feature/coe-pricing-risco` há mais 211 testes do COE: 57 em `test_produtos.py`, 28 em
+Em 30/11/2026, com os marcos M1 e M2 do COE no `main`, vieram mais 211 testes: 57 em `test_produtos.py`, 28 em
 `test_coe_titulo.py`, 31 em `test_coe_estrutura.py`, 23 em `test_coe_solver.py`, 32 em `test_produtos_rodada.py`,
-20 em `test_produtos_spx.py` e 20 em `test_coe_estruturacao.py`. O total vai a 520.
+20 em `test_produtos_spx.py` e 20 em `test_coe_estruturacao.py`. O total vai a 520 (1 pulado).
 
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
@@ -442,5 +442,5 @@ Ele não importa nada deste pacote. O app de opções e o de renda fixa continua
 | [`ARQUITETURA_MULTIATIVOS.md`](ARQUITETURA_MULTIATIVOS.md) | contrato entre mercados, regras do S&P 500, limpeza, Quanto e vol local |
 | [`dashboard/README.md`](dashboard/README.md) | abas, Structuring Desk, pipeline pelo app e deploy |
 | [`WORKING_PAPER.md`](WORKING_PAPER.md) | texto acadêmico do projeto (versão de 18/11/2026) |
-| [`PLANO_COE_PRICING_RISCO.md`](PLANO_COE_PRICING_RISCO.md) | plano da ferramenta de precificação, estruturação e risco de COE, na visão do estruturador (branch `feature/coe-pricing-risco`) |
+| [`PLANO_COE_PRICING_RISCO.md`](PLANO_COE_PRICING_RISCO.md) | plano da ferramenta de precificação, estruturação e risco de COE, na visão do estruturador (marcos M1 e M2 no `main` em 30/11/2026; o resto segue na branch `feature/coe-pricing-risco`) |
 | `databricks/cadernos/` | equações de barreiras, curvas e risco |
