@@ -26,9 +26,12 @@ from ibov_barrier.produtos.mercado import (
     MercadoCambio,
 )
 from ibov_barrier.produtos.rodada import (
+    Pasta,
+    PastaLocal,
     Rodada,
     SuperficieVol,
     Vencimento,
+    como_pasta,
     conferir_referencia,
     estado_ibov,
     prazo_por_cobertura,
@@ -53,8 +56,8 @@ from ibov_barrier.produtos.rodada_spx import (
 __all__ = [
     "BarreiraSimples", "CallSpread", "Carteira", "Composicao", "Curva", "CurvaDI", "CurvaPlana", "Digital",
     "EstadoMercado", "Fluxo", "Gregas", "MercadoAtivo", "MercadoCambio", "NoTouch", "Observacao", "OneTouch",
-    "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
-    "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
+    "Pasta", "PastaLocal", "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
+    "como_pasta", "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
     "tempo_act365_b3", "ultima_rodada_aprovada",
     "ATIVO_SPX", "PAR_QUANTO", "InsumosQuanto", "TermoSPX", "calendario_b3_longo", "conferir_curva_di",
     "curva_di_longa", "di1_do_sprd", "dias_uteis_b3", "estado_spx_brl", "insumos_quanto", "sprd_mais_recente",

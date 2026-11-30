@@ -9,6 +9,10 @@ aplica as exigências do notebook 03:
 Uma evidência não aprovada é pulada (e listada em `ignoradas`). Uma falha de integridade (SHA-256, arquivo ausente,
 datas divergentes) para tudo: o estruturador precisa saber, e a rodada anterior não entra no lugar sem aviso.
 
+**Pasta.** A `pasta` pode ser um caminho local (os notebooks) ou qualquer objeto com `nomes()`, `ler(nome)` e
+`caminho(nome)` (o protocolo `Pasta`). O app lê o Workspace pelo SDK com uma pasta assim (A7), e as exigências acima
+são as mesmas nos dois casos.
+
 **Estado de mercado do IBOV** (`estado_ibov`), com as regras do notebook 01:
 - **Curva DI pré.** Os vértices de `curve` (`tenor_bd`, `r_cont`) voltam à taxa efetiva (e^r − 1) e viram a
   mesma `DiscountCurve` flat-forward do 01. Nos vértices e entre eles, r(T) é a do 01; depois do último vértice,
@@ -62,7 +66,9 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from io import BytesIO
+from pathlib import Path, PurePath
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -85,14 +91,54 @@ _TOL_K = 1e-12
 _TOL_CALL = 1e-12  # em fração do forward
 
 
+# ------------------------------------------------------------------------------------------- pasta
+
+@runtime_checkable
+class Pasta(Protocol):
+    """Onde estão os arquivos do pipeline: uma pasta local (`PastaLocal`) ou o Workspace lido pelo SDK (o app)."""
+
+    def nomes(self) -> list[str]:
+        """Nomes dos arquivos da pasta (sem subpastas)."""
+
+    def ler(self, nome: str) -> bytes:
+        """Conteúdo do arquivo; `FileNotFoundError` se ele não existe."""
+
+    def caminho(self, nome: str) -> PurePath:
+        """Caminho do arquivo, para a proveniência e as mensagens."""
+
+
+@dataclass(frozen=True)
+class PastaLocal:
+    """Uma pasta do sistema de arquivos (o padrão dos notebooks)."""
+
+    raiz: Path
+
+    def nomes(self) -> list[str]:
+        return sorted(p.name for p in self.raiz.iterdir() if p.is_file()) if self.raiz.is_dir() else []
+
+    def ler(self, nome: str) -> bytes:
+        caminho = self.raiz / nome
+        if not nome or not caminho.is_file():
+            raise FileNotFoundError(str(caminho))
+        return caminho.read_bytes()
+
+    def caminho(self, nome: str) -> PurePath:
+        return self.raiz / nome
+
+
+def como_pasta(pasta: Pasta | Path | str) -> Pasta:
+    """Um caminho vira `PastaLocal`; um objeto `Pasta` passa como está."""
+    return pasta if isinstance(pasta, Pasta) else PastaLocal(Path(pasta))
+
+
 # ------------------------------------------------------------------------------------------ rodada
 
 @dataclass(frozen=True)
 class Rodada:
     """Uma rodada aprovada: a evidência de validação, o RESULTS conferido e os objetos dele."""
 
-    validacao_path: Path
-    results_path: Path
+    validacao_path: PurePath
+    results_path: PurePath
     sha256: str
     validacao: dict
     objetos: dict
@@ -140,47 +186,52 @@ def _motivo_reprovacao(validacao: dict) -> str | None:
     return None
 
 
-def ultima_rodada_aprovada(pasta: Path | str, prefixo: str = "superficieVol", *,
+def ultima_rodada_aprovada(pasta: Pasta | Path | str, prefixo: str = "superficieVol", *,
                            arquivo_validacao: str | None = None) -> Rodada:
-    """A rodada aprovada mais recente em `pasta` (ou a de `arquivo_validacao`, para backfill)."""
+    """A rodada aprovada mais recente em `pasta` (ou a de `arquivo_validacao`, para backfill).
+
+    `pasta`: caminho local ou um objeto `Pasta` (o Workspace lido pelo SDK, no app).
+    """
     from ibov_barrier.results_bundle import read_bundle
 
-    pasta = Path(pasta)
+    fonte = como_pasta(pasta)
     padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
     if arquivo_validacao:
-        candidatos = [pasta / arquivo_validacao]
-        if not candidatos[0].is_file():
-            raise RuntimeError(f"Validação não encontrada: {candidatos[0]}")
+        candidatos = [arquivo_validacao]
+        if arquivo_validacao not in fonte.nomes():
+            raise RuntimeError(f"Validação não encontrada: {fonte.caminho(arquivo_validacao)}")
     else:
-        datados = [(c, p) for p in pasta.glob(f"VALIDATION_{prefixo}_*.json") if (c := _carimbo(p.name, padrao))]
-        candidatos = [p for _, p in sorted(datados, reverse=True)]
+        datados = [(c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))]
+        candidatos = [nome for _, nome in sorted(datados, reverse=True)]
         if not candidatos:
-            raise RuntimeError(f"Nenhuma validação VALIDATION_{prefixo}_*.json em {pasta}. "
+            raise RuntimeError(f"Nenhuma validação VALIDATION_{prefixo}_*.json em {fonte.caminho('')}. "
                                "Rode o pipeline (01 e 02) antes.")
 
     ignoradas = []
-    for caminho in candidatos:
-        validacao = json.loads(caminho.read_text(encoding="utf-8"))
+    for nome in candidatos:
+        validacao = json.loads(fonte.ler(nome).decode("utf-8"))
         motivo = _motivo_reprovacao(validacao)
         if motivo:
             if arquivo_validacao:
-                raise RuntimeError(f"{caminho.name} não está aprovada: {motivo}")
-            ignoradas.append(f"{caminho.name}: {motivo}")
+                raise RuntimeError(f"{nome} não está aprovada: {motivo}")
+            ignoradas.append(f"{nome}: {motivo}")
             continue
-        results = pasta / str(validacao.get("results_file", ""))
-        if not results.is_file():
-            raise RuntimeError(f"RESULTS aprovado não encontrado: {results}")
-        sha = hashlib.sha256(results.read_bytes()).hexdigest()
+        results = str(validacao.get("results_file", ""))
+        try:
+            dados = fonte.ler(results)
+        except FileNotFoundError:
+            raise RuntimeError(f"RESULTS aprovado não encontrado: {fonte.caminho(results)}") from None
+        sha = hashlib.sha256(dados).hexdigest()
         if sha != validacao.get("results_sha256"):
-            raise RuntimeError(f"{results.name} foi alterado depois da validação (SHA-256 divergente).")
-        objetos = read_bundle(results)
+            raise RuntimeError(f"{results} foi alterado depois da validação (SHA-256 divergente).")
+        objetos = read_bundle(BytesIO(dados))
         meta = objetos.get("metadata", {})
         if prefixo == "superficieVol" and meta.get("schema_version") != SCHEMA_RESULTS_IBOV:
-            raise RuntimeError(f"{results.name}: RESULTS do IBOV com schema_version {meta.get('schema_version')} "
+            raise RuntimeError(f"{results}: RESULTS do IBOV com schema_version {meta.get('schema_version')} "
                                f"(esperado {SCHEMA_RESULTS_IBOV}).")
         if validacao.get("market_date") != meta.get("market_date"):
             raise RuntimeError("Data de mercado divergente entre RESULTS e VALIDATION.")
-        return Rodada(caminho, results, sha, validacao, objetos, tuple(ignoradas))
+        return Rodada(fonte.caminho(nome), fonte.caminho(results), sha, validacao, objetos, tuple(ignoradas))
     raise RuntimeError("Nenhuma validação aprovada: " + "; ".join(ignoradas))
 
 

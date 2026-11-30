@@ -5,7 +5,7 @@ Roda em container dedicado e acessa arquivos do Workspace via SDK.
 import json
 import os
 from io import BytesIO, StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from databricks.sdk import WorkspaceClient
 
+import coe_tela
 import desk
 import formato_br
 import mercado as mk
@@ -99,6 +100,11 @@ RESULTS_BASE_PATH = os.environ.get(
     "RESULTS_BASE_PATH",
     "/Workspace/Users/luiz.henrique.felipe.rocha@gmail.com/ibov-barrier-results",
 )
+# Pasta data do Git folder de produção (SPRD do notebook 00): a curva DI longa do COE de S&P 500 em reais.
+DADOS_BASE_PATH = os.environ.get(
+    "DADOS_BASE_PATH",
+    str(PurePosixPath(RESULTS_BASE_PATH).parent / "LuizRocha_Databricks_OptionsPrice/ibov-barrier-option-mvp/data"),
+)
 
 SUPPORTED_INSTRUMENTS = {
     "option_barrier": {
@@ -112,6 +118,12 @@ SUPPORTED_INSTRUMENTS = {
         "status": "active",
         "slug": "spx",
         "description": "Superfície do SPX (notebook 07), Quanto/Compo em BRL e vol local (notebook 09).",
+    },
+    "coe": {
+        "label": "Estruturação de COE",
+        "status": "active",
+        "slug": "coe",
+        "description": "COE (título + opções) sobre o Ibovespa e o S&P 500 em reais: decomposição e solver.",
     },
     "option_vanilla": {
         "label": "Opção Europeia Simples",
@@ -171,6 +183,28 @@ def list_available_risk(base_path: str):
 
 def limpar_caches():
     list_paths.clear()
+    mercado_coe_cache.clear()
+
+
+@st.cache_resource(ttl=600, max_entries=2)
+def mercado_coe_cache(chave: str):
+    """(MercadoCOE, None) ou (None, motivo). O erro também fica no cache por 10 min, para não refazer as leituras
+    a cada clique; uma rodada nova aparece em até 10 min."""
+    try:
+        w = get_workspace_client()
+        pasta = coe_tela.PastaWorkspace(w, RESULTS_BASE_PATH)
+        if chave == "ibov":
+            return coe_tela.carregar_ibov(pasta), None
+        return coe_tela.carregar_spx(pasta, coe_tela.leitor_workspace(w, DADOS_BASE_PATH)), None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def mercado_coe(chave: str):
+    mercado, erro = mercado_coe_cache(chave)
+    if mercado is None:
+        raise RuntimeError(erro)
+    return mercado
 
 
 # Pipeline de cada ativo: job (nome por variável de ambiente), botão e chave da rodada na sessão.
@@ -507,6 +541,12 @@ st.query_params["ativo"] = SUPPORTED_INSTRUMENTS[instrument_choice]["slug"]
 
 if instrument_choice == "option_barrier_spx":
     pagina_spx()
+    st.stop()
+
+if instrument_choice == "coe":
+    cabecalho()
+    coe_tela.render(mercado_coe)
+    rodape("Estruturação de COE")
     st.stop()
 
 # ---- IBOV ----

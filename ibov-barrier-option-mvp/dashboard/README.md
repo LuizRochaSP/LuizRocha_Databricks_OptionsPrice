@@ -22,6 +22,7 @@ Structuring Desk. Roda como **Databricks App**, a hospedagem de aplicações web
 dashboard/
 ├── app.py              # código do dashboard (barra lateral, abas do IBOV, página do S&P 500)
 ├── desk.py             # Structuring Desk (IBOV e S&P 500, US$ ou Quanto em R$)
+├── coe_tela.py         # Estruturação de COE (notebook 12 numa página; IBOV e S&P 500 em reais)
 ├── mercado.py          # spot, r(T), q(T) e vol no strike de cada ativo para o Desk
 ├── multiativos.py      # abas do S&P 500 (notebooks 07 e 09)
 ├── paineis.py          # painéis comuns aos dois ativos (pricer, risco, histórico, motor, checagens)
@@ -58,7 +59,7 @@ HTTPS. O app pode parar depois de um tempo sem uso, e basta dar Start para ele v
 
 O combo **Tipo de Instrumento** da barra lateral escolhe o ativo, e só as abas dele rodam (o Streamlit
 executa todas as abas a cada clique, então o outro ativo não é carregado nem desenhado). A URL guarda a
-escolha: `?ativo=ibov` ou `?ativo=spx`.
+escolha: `?ativo=ibov`, `?ativo=spx` ou `?ativo=coe`.
 
 **Opção com Barreira (IBOV)** — arquivos do notebook 01 (com 02 e 03):
 
@@ -90,9 +91,34 @@ Os painéis comuns aos dois ativos (Resumo do Pricer, Risco & Gregas, histórico
 - **Liquidação em R$ (Quanto)**, só no S&P 500: drift ajustado por −rho·sigma_S·sigma_X, desconto em r BRL e preço em pontos vezes o câmbio fixado; payout, rebate e notional são digitados em R$. Câmbio, r BRL, vol do câmbio e correlação vêm da última execução do notebook 09.
 - Com os mesmos parâmetros, o Desk do IBOV dá exatamente os preços de antes nas 30 estratégias.
 
+### Estruturação de COE (`coe_tela.py`)
+
+O notebook 12 numa página (etapa A7 do plano de COE). O motor é o mesmo: `produtos/`, `coe/`, `di_curve/` e
+`results_bundle.py` estão copiados em `dashboard/ibov_barrier/`, e um teste confere que a cópia é igual à do `src`.
+
+- **Mercado:** a última rodada aprovada, com as exigências do notebook 03 (FAIL = 0, SHA-256 do RESULTS conferido).
+  - Ibovespa: `VALIDATION_superficieVol_*` (02) e o RESULTS do 01.
+  - S&P 500 em reais (Quanto): `VALIDATION_spx_superficie_*` (11) e o RESULTS do 07, o `RESULTS_quanto_*` do 09 da
+    mesma data e a curva DI1 inteira do SPRD da pasta `data` do Git folder de produção (`DADOS_BASE_PATH`).
+  - A pasta de resultados é lida pelo SDK (`PastaWorkspace`, o protocolo `Pasta` do motor). O mercado fica 10 min
+    no cache; o botão do pipeline limpa o cache.
+- **Termsheet:** nominal, prazo em dias úteis (padrão: o vencimento mais longo da regra da vol), direção, proteção,
+  participação, strike e cap (ou sem cap).
+- **Custos e margem por ano de prazo:** distribuição 1,5%, operacional 0,25%, reservas 0,25% e margem alvo 1,5%,
+  todos ao ano (os padrões do notebook 12); spread do emissor sobre o DI e preço de emissão.
+- **Solver:** participação, proteção, cap ou strike para a margem alvo, ou nenhum.
+- **Saída:** margem (na emissão e ao ano), título, opções, custos; a mensagem do solver; a cascata do preço de
+  emissão e o payoff no vencimento; a tabela digitado x resolvido; vols por nível com a regra; Quanto; gregas por
+  perna; cobertura da superfície; avisos; e o relatório em texto e o JSON do notebook 12 para baixar.
+- Os textos do motor já vêm no padrão brasileiro, e a página os entrega ao `formato_br` sem trocar os separadores
+  de novo.
+
 ## Configuração
 
 A env var `RESULTS_BASE_PATH` aponta para a pasta dos CSVs no Workspace. Já configurada em `app.yaml`.
+`DADOS_BASE_PATH` aponta para a pasta `data` do Git folder de produção, de onde a página de COE lê o SPRD (só
+leitura). O service principal do app precisa de leitura nessa pasta; sem ela, a página de COE avisa e só o
+Ibovespa funciona.
 
 Para apontar para outra pasta, edite o `app.yaml` e faça redeploy.
 
