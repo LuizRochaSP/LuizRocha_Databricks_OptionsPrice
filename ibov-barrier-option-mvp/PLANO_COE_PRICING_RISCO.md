@@ -6,7 +6,7 @@
 - **Data:** 25/11/2026
 - **Situação:** A1 (interface de produto e adaptadores), A2 (perna de título) e A3 (termsheet, COE e decomposição
   do preço de emissão) implementados em 25/11/2026; A4 (solver da margem alvo) e A5 (notebook 12) em 26/11/2026.
-  A6 em andamento: a primeira rodada real (27/11) achou a falha da vol fora do casco, corrigida em 29/11 (regra por
+  A6 concluído em 30/11: a primeira rodada real (27/11) achou a falha da vol fora do casco, corrigida em 29/11 (regra por
   vencimento, vol em ACT/365, cobertura e cap máximo do solver). A rodada de 27/11 achou arbitragem estática
   nos pontos (call subindo com o strike), tratada também em 29/11 com a limpeza dos pontos. As três rodadas do
   notebook 12 rodaram no Databricks em 30/11, com o solver resolvendo onde a margem alvo é possível. Em 91 DU o
@@ -435,7 +435,7 @@ Especificação original:
 - Lê a superfície e as curvas da última rodada aprovada (RESULTS e VALIDATION, com conferência do SHA-256).
 - Relatório em texto com a decomposição, o parâmetro resolvido e as gregas iniciais.
 
-**A6. Primeiro caso real** (em andamento)
+**A6. Primeiro caso real** (concluído em 30/11/2026)
 
 Primeira rodada no Databricks em 27/11 (rodada aprovada de 24/11, 116 DU): a base rodou, e o solver do cap parou
 com "margem não é monotônica em cap". O diagnóstico confirmou a causa: fora do casco, o vizinho mais próximo em 2D
@@ -585,6 +585,32 @@ Spread do emissor de 100 bp, como no caso base; entre parênteses, a vol ATMF ±
     zero para cerca de 62%.
 - Um custo fixo por emissão (registro, estruturação) fica de fora por ora. Se aparecer, entra como uma rubrica a
   mais na emissão.
+
+Rodada no Databricks em 30/11 (pasta de teste no `ba30a8e`; as mesmas rodadas de mercado de 27/11 das rodadas da
+manhã, fixadas nos widgets; padrões de 1,5% + 0,25% + 0,25% de custos e 1,5% de margem, ao ano). Seis rodadas, todas
+SUCCESS, e o solver resolveu em todas:
+
+| Rodada | Prazo | Título | Opções (100%) | Resolvido | Com 6% fixos |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| SPX sem cap | 384 DU | 81,18% | 12,21% | participação 110,44% | 104,98% |
+| SPX cap de 20% | 384 DU | 81,18% | 8,86% | participação 152,14% | 144,62% |
+| SPX sem cap | 756 DU | 66,11% | 17,30% | participação 135,20% | 161,21% |
+| IBOV cap de 20% | 91 DU | 95,16% | 5,74% | participação 62,26% | inviável |
+| IBOV sem cap | 91 DU | 95,16% | 6,81% | participação 52,48% | inviável |
+| IBOV cap de 20% | 91 DU | 95,16% | 5,74% | proteção 97,73% | 92,75% (2% de margem) |
+
+- Título e opções idênticos aos da manhã: a mudança só mexeu em custos e margem. A participação bate com a conta
+  (1 − título − 3,5% × prazo) / opções até a 6ª casa; a margem por ano de prazo sai 1,50% nas seis.
+- Na regra por ano, o produto A dos DIEs (Santander, 3 anos, 12/09/2022) sairia com participação de cerca de 122%
+  (114% a 132% na faixa de vol); o DIE pagou 120%. O B (S&P 500 ESG, 01/08/2023) sairia com 105% (98% a 114%); o DIE
+  pagou 110%.
+- Sensibilidade da margem (por R$ 1 milhão): no SPX de 384 DU sem cap, 1 ponto de vol vale 0,47% do nominal, ou 21%
+  da margem, e as reservas (0,38%) cobrem 0,8 ponto; com cap de 20%, o vega cai para 0,04% por ponto. Em 756 DU, 1
+  ponto vale 0,69%, com a vol plana além de 384 DU. A política de reservas deve olhar o vega (fase B e C5).
+- Avisos novos: no SPX, a call perde a convexidade em 5 trechos do vencimento de 384 DU (só reportado; a limpeza
+  só garante a monotonicidade).
+- Histórico (Parte 5 do prompt): 13 estruturações desde 27/11 (schemas 1, 3, 4 e 5) e 11 validações desde 24/11,
+  todas aprovadas para risco, com 0 FAIL (IBOV de 6 a 8 WARN; SPX de 0 a 1).
 - Fontes: DIEs do Santander e do BNP e lâminas do BTG, públicos nos sites dos emissores. O script e os textos
   extraídos estão em `_guiaClaude/` (fora do Git).
 
