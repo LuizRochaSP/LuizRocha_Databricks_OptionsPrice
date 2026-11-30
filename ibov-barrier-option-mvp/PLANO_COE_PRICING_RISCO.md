@@ -10,8 +10,9 @@
   vencimento, vol em ACT/365, cobertura e cap máximo do solver). A rodada de 27/11 achou arbitragem estática
   nos pontos (call subindo com o strike), tratada também em 29/11 com a limpeza dos pontos. As três rodadas do
   notebook 12 rodaram no Databricks em 30/11, com o solver resolvendo onde a margem alvo é possível. Em 91 DU o
-  COE do Ibovespa com 100% de proteção não fecha; o S&P 500 em reais ficou pronto no código em 30/11 (falta rodar
-  no Databricks). Falta também a conferência da margem com os DIEs públicos.
+  COE do Ibovespa com 100% de proteção não fecha. O S&P 500 em reais ficou pronto em 30/11 e rodou no Databricks no
+  mesmo dia: com 100% de proteção, fecha com participação acima de 100%. Falta a conferência da margem com os DIEs
+  públicos.
   As decisões 1 e 6 da seção 8 foram tomadas em 25/11.
 - **Substitui:** a primeira versão deste plano (`PLANO_TABELAS_VAR_AMERICANO.md`, commit `73dbc8b`). Aquela versão
   tratava só das tabelas Delta, do VaR e do exercício americano.
@@ -510,6 +511,24 @@ Ibovespa não alcança:
 - **Testes de referência independente:** as opções do COE batem com a fórmula fechada do Quanto
   (`price_quanto_vanilla`) com o smile de cada strike, e com um Monte Carlo conjunto do SPX e do câmbio na medida do
   dólar, que não usa o ajuste −ρσσ (ele sai da covariância), dentro de 4 erros-padrão.
+
+Rodada no Databricks em 30/11 (pasta de teste no `e5f7b4d`; SPX de 27/11, aprovado com 1 ressalva; Quanto do 09 de
+27/11; SPRD de 27/11; custos e reservas de 4%, spread do emissor de 100 bp, 100% de proteção, margem alvo de 2%):
+- Entradas: SPX 7.296,47; câmbio 5,543; vol do câmbio 12,30%; correlação −0,248 (ajuste do drift +0,63% a.a.); 44
+  vencimentos na regra da vol. A curva DI longa vai a 3.504 DU (43 vértices) e difere da do 01 em −5e-11 nos vértices
+  de até 230 DU.
+- O vencimento mais longo que cobre o strike e o cap de 120% é o de 384 DU (junho de 2028, 1,55 ano). Os longos do
+  SPX são de junho e dezembro, e dezembro de 2028 passa do corte de 730 dias do 07.
+- 384 DU, sem cap: título 81,18%, opções 12,21% com participação de 100%, margem 2,61%. Participação para 2%: 104,98%.
+- 384 DU, cap de 20%: opções 8,86% com participação de 100%, margem 5,96%. Participação para 2%: 144,62%.
+- 756 DU (3 anos), sem cap: título 66,11%, opções 17,30%, margem 12,59%. Participação para 2%: 161,21%. A vol passa
+  do último vencimento (384 DU) e fica plana em T, com aviso (reserva de modelo, etapa C5).
+- Conferências: título, preço da call Quanto, delta e vega batem com a conta à mão; o vega inclui o efeito da vol
+  no ajuste Quanto. O DV01 em BRL das opções é igual nas rodadas 1 e 2 (mesmo valor de opções, e o juro em reais só
+  desconta no Quanto). O DV01 por vértice soma o paralelo.
+- Detalhe: no vencimento de 384 DU, a regra diz "depois do último vencimento", porque o SPX de junho liquida na
+  abertura (T de 566,73 dias) e o COE vence no fim do mesmo dia (567 dias). A vol é a do vencimento; só o rótulo
+  engana.
 
 Proposta original:
 - **O caso:** capital protegido de 100% com participação no Ibovespa e cap, ou seja, título + call spread.
