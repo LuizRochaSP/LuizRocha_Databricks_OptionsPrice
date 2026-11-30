@@ -184,7 +184,7 @@ class TestEstruturar(unittest.TestCase):
         self.assertAlmostEqual(dados["decomposicao_final"]["margem_pct"], 0.02, places=10)
         self.assertEqual(set(dados["gregas"]), {"COE", "Título", "Opções"})
         self.assertEqual(dados["market_date"], "2025-11-24")
-        self.assertEqual(dados["schema_version"], 3)
+        self.assertEqual(dados["schema_version"], 4)
         self.assertEqual(dados["superficie"]["prazo_por_cobertura_du"], 252)
         self.assertEqual(len(dados["superficie"]["vencimentos"]), 4)
         self.assertEqual(set(dados["mercado"]["vols"][0]), {"rotulo", "nivel", "fracao", "vol", "regra", "vol_pricer",
@@ -220,7 +220,15 @@ class TestNotebook12(unittest.TestCase):
         self.assertIn('"vol no strike (regra do 01)": 1e-3', self.fonte)
         self.assertIn("superficie.cobertura()", self.fonte)
         self.assertIn("prazo_por_cobertura(superficie, niveis_termsheet)", self.fonte)
-        self.assertIn('"schema_version": 3', self.fonte)
+        self.assertIn('"schema_version": 4', self.fonte)
+
+    def test_caminho_do_spx_em_reais(self):
+        self.assertIn('dbutils.widgets.dropdown("ativo", "ibov", ["ibov", "spx"]', self.fonte)
+        for trecho in ('ultima_rodada_aprovada(results_root, "spx_superficie"', "insumos_quanto(results_root",
+                       "sprd_mais_recente(PASTA_DADOS", "curva_di_longa(sprd, data_b3)", "estado_spx_brl(",
+                       "conferir_curva_di(curva_brl", "quanto=QUANTO", "dias_uteis_b3(DATA_EMISSAO",
+                       'expected_market_date(market=BOLSA)', "CHAVE_CONFERENCIA: conferencia"):
+            self.assertIn(trecho, self.fonte)
 
     def test_relatorio_e_gravacao_atomica(self):
         self.assertIn("gravar_atomico(", self.fonte)

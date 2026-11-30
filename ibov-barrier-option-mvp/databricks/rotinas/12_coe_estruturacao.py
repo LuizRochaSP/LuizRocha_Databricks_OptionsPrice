@@ -6,7 +6,8 @@
 # MAGIC %md
 # MAGIC # 12 — Estruturação de COE (visão do estruturador)
 # MAGIC
-# MAGIC Monta um COE com o termsheet dos widgets, sobre o mercado da última rodada aprovada do IBOV, e reporta:
+# MAGIC Monta um COE com o termsheet dos widgets, sobre o mercado da última rodada aprovada do ativo (IBOV ou S&P 500
+# MAGIC em reais), e reporta:
 # MAGIC
 # MAGIC - a **decomposição do preço de emissão**: título + opções + custos + reservas + margem, em R$ e em % do nominal;
 # MAGIC - o **parâmetro resolvido** para a margem alvo (participação, proteção, cap ou strike), quando pedido, ou o
@@ -27,10 +28,22 @@
 # MAGIC K < F, calls com K ≥ F) e sai o menor conjunto de pontos para a call não subir com o strike (arbitragem
 # MAGIC estática). A perda de convexidade só é reportada. A tabela de cobertura mostra o que saiu.
 # MAGIC
+# MAGIC **S&P 500 em reais (`ativo = spx`, A6, segundo caso).** O COE paga em reais o retorno do SPX, sem câmbio (Quanto):
+# MAGIC - SPX: a evidência `VALIDATION_spx_superficie_*.json` aprovada mais recente (notebook 11) e o RESULTS dela
+# MAGIC   (notebook 07), com o SHA-256 conferido: spot, forward e r de cada vencimento e os pontos da superfície;
+# MAGIC - câmbio, vol do câmbio e correlação: o `RESULTS_quanto_*.csv` do notebook 09 da mesma data;
+# MAGIC - juros em reais: a curva DI1 inteira do SPRD da B3 (notebook 00), lida da pasta `data` do Git folder de
+# MAGIC   produção (só leitura). A curva do RESULTS do 01 para em um ano; esta vai até o último DI1, com o calendário
+# MAGIC   da B3 estendido. Quando há rodada aprovada do IBOV da mesma data, a conferência compara as duas nos vértices
+# MAGIC   de até um ano.
+# MAGIC
+# MAGIC O prazo do COE é em DU/252 (título na curva DI); o SPX entra com a mesma variância total e o mesmo forward no
+# MAGIC T ACT/365 dele, contado da data do SPX.
+# MAGIC
 # MAGIC **Widgets em %** (100 = 100%). O spread do emissor sobre o DI é digitado (decisão 2 da seção 8 do plano).
 # MAGIC
 # MAGIC Grava `COE_estruturacao_<carimbo>.json` na pasta de resultados (gravação atômica) e imprime o relatório para
-# MAGIC enviar. Primeiro caso: IBOV. O S&P 500 em reais entra no A6.
+# MAGIC enviar.
 
 # COMMAND ----------
 
@@ -43,7 +56,10 @@ dbutils.library.restartPython()
 # COMMAND ----------
 
 # DBTITLE 1,Termsheet, custos e solver (widgets)
-dbutils.widgets.text("validacao", "", "Validação VALIDATION_superficieVol_*.json (vazio = a mais recente aprovada)")
+dbutils.widgets.dropdown("ativo", "ibov", ["ibov", "spx"], "Ativo (ibov; spx = S&P 500 em reais, Quanto)")
+dbutils.widgets.text("validacao", "", "Validação VALIDATION_*.json do ativo (vazio = a mais recente aprovada)")
+dbutils.widgets.text("quanto", "", "spx: RESULTS_quanto_*.csv (vazio = o mais recente da data do SPX)")
+dbutils.widgets.text("pasta_dados", "", "spx: pasta data com o SPRD (vazio = a do Git folder de produção)")
 dbutils.widgets.text("nominal", "1000000", "Nominal (R$)")
 dbutils.widgets.text("nivel_inicial", "", "Nível inicial S0 (vazio = spot da rodada)")
 dbutils.widgets.text("prazo_du", "252", "Prazo (DU)")
@@ -92,9 +108,15 @@ importlib.invalidate_caches()
 from ibov_barrier.b3_arquivos import gravar_atomico
 from ibov_barrier.coe import Participacao, estruturar
 from ibov_barrier.market_date import expected_market_date
-from ibov_barrier.produtos import conferir_referencia, estado_ibov, prazo_por_cobertura, ultima_rodada_aprovada
+from ibov_barrier.produtos import (ATIVO_SPX, PAR_QUANTO, conferir_curva_di, conferir_referencia, curva_di_longa,
+                                   dias_uteis_b3, estado_ibov, estado_spx_brl, insumos_quanto, prazo_por_cobertura,
+                                   sprd_mais_recente, ultima_rodada_aprovada)
 
-results_root = Path("/".join(notebook_path.split("/")[:4])) / "ibov-barrier-results"
+user_home = "/".join(notebook_path.split("/")[:4])          # /Workspace/Users/<usuário>
+results_root = Path(user_home) / "ibov-barrier-results"
+ATIVO = dbutils.widgets.get("ativo")
+PASTA_DADOS = Path(dbutils.widgets.get("pasta_dados").strip()
+                   or f"{user_home}/LuizRocha_Databricks_OptionsPrice/ibov-barrier-option-mvp/data")
 
 
 def numero(nome: str) -> float | None:
@@ -134,7 +156,7 @@ CUSTOS = dict(preco_emissao=obrigatorio("preco_emissao") / 100.0,
               custo_operacional=obrigatorio("custo_operacional") / 100.0,
               reservas=obrigatorio("reservas") / 100.0)
 SPREAD_BP = obrigatorio("spread_bp")
-print("Código de:", SRC, "| resultados em:", results_root)
+print("Código de:", SRC, "| resultados em:", results_root, "| ativo:", ATIVO)
 
 # COMMAND ----------
 
@@ -143,31 +165,70 @@ print("Código de:", SRC, "| resultados em:", results_root)
 
 # COMMAND ----------
 
-rodada = ultima_rodada_aprovada(results_root, arquivo_validacao=dbutils.widgets.get("validacao").strip() or None)
-estado = estado_ibov(rodada, spread_emissor_bp=SPREAD_BP)
-superficie = estado.ativo("IBOV").vol
-
+validacao_widget = dbutils.widgets.get("validacao").strip() or None
 avisos_rodada = []
-d1 = expected_market_date(market="B3")
+if ATIVO == "ibov":
+    rodada = ultima_rodada_aprovada(results_root, arquivo_validacao=validacao_widget)
+    estado = estado_ibov(rodada, spread_emissor_bp=SPREAD_BP)
+    NOME_ATIVO, QUANTO, BOLSA, DATA_EMISSAO = "IBOV", None, "B3", rodada.data_mercado
+    proveniencia = rodada.proveniencia()
+    CHAVE_CONFERENCIA = "conferencia_01"
+    conferencia = conferir_referencia(estado, rodada.metadata)
+    # 0,01 bp, 1 bp, 0,1 ponto de vol. A "regra do COE" não entra: a diferença dela para o 01 é de modelo.
+    limites = {"r(T)": 1e-6, "q(T)": 1e-4, "vol no strike (regra do 01)": 1e-3}
+    for linha in conferencia:
+        limite = limites.get(linha["grandeza"])
+        if limite is not None and linha["diferenca"] is not None and abs(linha["diferenca"]) > limite:
+            avisos_rodada.append(f"Conferência com o 01: {linha['grandeza']} reconstruído difere do 01 em "
+                                 f"{1e4 * linha['diferenca']:+.2f} bp no contrato de referência.")
+else:
+    rodada = ultima_rodada_aprovada(results_root, "spx_superficie", arquivo_validacao=validacao_widget)
+    quanto = insumos_quanto(results_root, rodada.data_mercado,
+                            arquivo=dbutils.widgets.get("quanto").strip() or None)
+    data_b3, sprd = sprd_mais_recente(PASTA_DADOS, rodada.data_mercado)
+    curva_brl = curva_di_longa(sprd, data_b3)
+    estado = estado_spx_brl(rodada, quanto, curva_brl, data_b3=data_b3, spread_emissor_bp=SPREAD_BP)
+    NOME_ATIVO, QUANTO, BOLSA, DATA_EMISSAO = ATIVO_SPX, PAR_QUANTO, "NYSE", data_b3
+    proveniencia = {**rodada.proveniencia(), **quanto.proveniencia(), "sprd_file": sprd.name,
+                    "sprd_date": data_b3.isoformat(), "curva_di_ultimo_du": int(max(curva_brl.vertices))}
+    CHAVE_CONFERENCIA = "conferencia_curva_di"
+    if data_b3 != rodada.data_mercado:
+        avisos_rodada.append(f"O SPX é de {rodada.data_mercado}; a curva DI e o prazo em DU são de {data_b3} "
+                             f"(SPRD mais recente até a data do SPX).")
+    # A curva longa nos vértices da curva do 01 (mesmo SPRD): devem ser iguais.
+    conferencia = []
+    try:
+        rodada_ibov = ultima_rodada_aprovada(results_root)
+    except RuntimeError as exc:
+        rodada_ibov = None
+        avisos_rodada.append(f"Sem conferência da curva DI com o 01: {exc}")
+    if rodada_ibov is not None and rodada_ibov.data_mercado != data_b3:
+        avisos_rodada.append(f"Sem conferência da curva DI com o 01: a rodada aprovada do IBOV é de "
+                             f"{rodada_ibov.data_mercado}, e o SPRD é de {data_b3}.")
+    elif rodada_ibov is not None:
+        c = conferir_curva_di(curva_brl, rodada_ibov.objetos)
+        conferencia = [{"grandeza": "r contínua da curva DI longa menos a do 01", "rodada_ibov":
+                        rodada_ibov.results_path.name, **c}]
+        if abs(c["max_diferenca"]) > 1e-8:
+            avisos_rodada.append(f"Conferência da curva DI: a curva longa difere da do 01 em "
+                                 f"{1e4 * c['max_diferenca']:+.4f} bp no vértice de {c['du_max_diferenca']} DU.")
+    print(f"Câmbio {quanto.cambio:.4f} | vol do câmbio {quanto.vol_cambio:.2%} | correlação SPX x câmbio "
+          f"{quanto.correlacao:+.3f} (janela {quanto.janela}) | {quanto.arquivo.name}")
+    print(f"SPRD: {sprd} | curva DI até {int(max(curva_brl.vertices))} DU")
+
+superficie = estado.ativo(NOME_ATIVO).vol
+d1 = expected_market_date(market=BOLSA)
 if rodada.data_mercado < d1:
-    avisos_rodada.append(f"A rodada aprovada é de {rodada.data_mercado}; o D-1 da B3 é {d1}: o mercado está defasado.")
+    avisos_rodada.append(f"A rodada aprovada é de {rodada.data_mercado}; o D-1 da {BOLSA} é {d1}: o mercado está "
+                         f"defasado.")
 if rodada.ignoradas:
     avisos_rodada.append("Evidências mais novas puladas (não aprovadas): " + "; ".join(rodada.ignoradas))
 if rodada.ressalvas:
     avisos_rodada.append(f"A rodada herda {len(rodada.ressalvas)} ressalva(s) da validação (WARN).")
 
-conferencia = conferir_referencia(estado, rodada.metadata)
-# 0,01 bp, 1 bp, 0,1 ponto de vol. A "regra do COE" não entra: a diferença dela para o 01 é de modelo, não de dado.
-limites = {"r(T)": 1e-6, "q(T)": 1e-4, "vol no strike (regra do 01)": 1e-3}
-for linha in conferencia:
-    limite = limites.get(linha["grandeza"])
-    if limite is not None and linha["diferenca"] is not None and abs(linha["diferenca"]) > limite:
-        avisos_rodada.append(f"Conferência com o 01: {linha['grandeza']} reconstruído difere do 01 em "
-                             f"{1e4 * linha['diferenca']:+.2f} bp no contrato de referência.")
-
-for chave, valor in rodada.proveniencia().items():
+for chave, valor in proveniencia.items():
     print(f"{chave}: {valor}")
-print(f"Spot: {estado.ativo('IBOV').spot:,.2f} | vencimentos da regra da vol: "
+print(f"Spot: {estado.ativo(NOME_ATIVO).spot:,.2f} | vencimentos da regra da vol: "
       f"{superficie.vencimentos[0].dias_uteis} a {superficie.vencimentos[-1].dias_uteis} DU | curva DI até "
       f"{int(max(estado.curva('BRL').vertices))} DU")
 display(pd.DataFrame(conferencia))
@@ -184,16 +245,21 @@ display(pd.DataFrame(superficie.cobertura()))
 
 # COMMAND ----------
 
-nivel_inicial = numero("nivel_inicial") or float(estado.ativo("IBOV").spot)
-campos = dict(ativo="IBOV", nivel_inicial=nivel_inicial, nominal=obrigatorio("nominal"),
+nivel_inicial = numero("nivel_inicial") or float(estado.ativo(NOME_ATIVO).spot)
+campos = dict(ativo=NOME_ATIVO, nivel_inicial=nivel_inicial, nominal=obrigatorio("nominal"),
               protecao=obrigatorio("protecao") / 100.0, participacao=obrigatorio("participacao") / 100.0,
               cap=percentual("cap"), strike=obrigatorio("strike") / 100.0, direcao=dbutils.widgets.get("direcao"),
-              nome="notebook 12")
+              quanto=QUANTO, nome="notebook 12")
 vencimento_txt = dbutils.widgets.get("data_vencimento").strip()
-if vencimento_txt:
+if vencimento_txt and ATIVO == "ibov":
     # Prazo em DU da B3 entre a data de mercado da rodada e o vencimento.
-    termsheet = Participacao.por_datas(data_emissao=rodada.data_mercado,
+    termsheet = Participacao.por_datas(data_emissao=DATA_EMISSAO,
                                        data_vencimento=date.fromisoformat(vencimento_txt), **campos)
+elif vencimento_txt:
+    # S&P 500: DU da B3 no calendário estendido (o COE passa de um ano).
+    vencimento_data = date.fromisoformat(vencimento_txt)
+    termsheet = Participacao(vencimento=dias_uteis_b3(DATA_EMISSAO, vencimento_data) / 252.0,
+                             data_emissao=DATA_EMISSAO, data_vencimento=vencimento_data, **campos)
 else:
     termsheet = Participacao(vencimento=obrigatorio("prazo_du") / 252.0, **campos)
 print(termsheet.descricao())
@@ -235,8 +301,8 @@ display(pd.DataFrame({"DU": [int(du) for du in est.dv01_vertices], "DV01 (R$ por
 agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
 if dbutils.widgets.get("gravar") == "sim":
     destino = results_root / f"COE_estruturacao_{agora:%Y%m%d_%H%M%S}.json"
-    payload = {"schema_version": 3, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
-               **rodada.proveniencia(), "conferencia_01": conferencia, "estruturacao": est.como_dict()}
+    payload = {"schema_version": 4, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
+               "ativo": ATIVO, **proveniencia, CHAVE_CONFERENCIA: conferencia, "estruturacao": est.como_dict()}
     gravar_atomico(destino, json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
     print("Gravado:", destino.name)
 else:
@@ -249,4 +315,4 @@ else:
 
 # COMMAND ----------
 
-print(est.texto(proveniencia=rodada.proveniencia(), agora=agora))
+print(est.texto(proveniencia=proveniencia, agora=agora))

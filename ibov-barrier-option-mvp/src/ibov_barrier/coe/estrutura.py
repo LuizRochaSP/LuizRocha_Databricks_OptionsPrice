@@ -14,6 +14,11 @@ na fase C como novas subclasses, sobre a mesma classe `COE`.
 **Prazo.** `vencimento` em anos DU/252 desde a emissão, a convenção da curva DI e do IBOV.
 `Participacao.por_datas(...)` conta os dias úteis no calendário da B3.
 
+**Ativo em outra moeda (Quanto).** Com `quanto="USDBRL"`, o pacote de opções paga em reais o retorno do ativo, sem
+câmbio: é o S&P 500 em reais. As opções usam o adaptador `Quanto` com câmbio fixo 1, porque a quantidade
+(nominal × participação / S_0) já converte pontos do ativo em reais. O estado de mercado traz o câmbio, a vol dele e
+a correlação (`produtos/rodada_spx.py`).
+
 **Payoff da `Participacao` no vencimento**, por unidade de nominal, com R = S_T / S_0 e k o strike em fração do
 nível inicial (1 = no dinheiro):
 
@@ -43,7 +48,7 @@ from datetime import date
 import numpy as np
 
 from ibov_barrier.coe.titulo import Titulo
-from ibov_barrier.produtos.adaptadores import CallSpread, Vanilla
+from ibov_barrier.produtos.adaptadores import CallSpread, Quanto, Vanilla
 from ibov_barrier.produtos.base import Carteira, Composicao, Fluxo, Observacao
 from ibov_barrier.produtos.mercado import DU_ANO, EstadoMercado, Numero
 
@@ -122,6 +127,8 @@ class TermsheetBase:
     - `moeda`: moeda do título e da liquidação.
     - `data_emissao`, `data_vencimento`: opcionais, só para registro e validação da ordem.
     - `nome`: identificação livre do produto.
+    - `quanto`: par de câmbio ("USDBRL") quando o ativo é cotado em outra moeda e o COE paga o retorno dele em
+      reais, sem câmbio; `None` = ativo na moeda do COE.
     """
 
     ativo: str
@@ -133,10 +140,13 @@ class TermsheetBase:
     data_emissao: date | None = None
     data_vencimento: date | None = None
     nome: str = ""
+    quanto: str | None = None
 
     def __post_init__(self):
         if not self.ativo:
             raise ValueError("ativo não informado")
+        if self.quanto is not None and (not isinstance(self.quanto, str) or len(self.quanto) != 6):
+            raise ValueError("quanto deve ser um par de câmbio de 6 letras, como 'USDBRL'")
         _finito_positivo("nivel_inicial", self.nivel_inicial)
         _finito_positivo("vencimento", self.vencimento)
         _finito_positivo("nominal", self.nominal)
@@ -173,6 +183,13 @@ class TermsheetBase:
         """Nível que a observação do vencimento registra (o strike, nas estruturas com strike)."""
         return None
 
+    def _liquidacao(self) -> Quanto | None:
+        """O `Quanto` das opções (câmbio fixo 1: a quantidade já está em reais por ponto) ou `None`."""
+        return None if self.quanto is None else Quanto(self.quanto, cambio_fixo=1.0)
+
+    def _nome_ativo(self) -> str:
+        return self.ativo if self.quanto is None else f"{self.ativo} em reais (Quanto {self.quanto})"
+
     def parametros_livres(self) -> dict[str, ParametroLivre]:
         """Parâmetros que o solver (A4) pode resolver, com o intervalo válido dado o resto do termsheet.
 
@@ -182,7 +199,7 @@ class TermsheetBase:
         return {}
 
     def descricao(self) -> str:
-        return f"COE {self.ativo}: proteção {_pct(self.protecao)}, {self.dias_uteis} DU"
+        return f"COE {self._nome_ativo()}: proteção {_pct(self.protecao)}, {self.dias_uteis} DU"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -243,13 +260,14 @@ class Participacao(TermsheetBase):
 
     def opcoes(self) -> Carteira:
         tipo = "call" if self.direcao == "alta" else "put"
-        comprada = Vanilla(self.ativo, self.nivel_strike, self.vencimento, tipo)
+        liquidacao = self._liquidacao()
+        comprada = Vanilla(self.ativo, self.nivel_strike, self.vencimento, tipo, liquidacao)
         if self.cap is None:
             pacote = comprada
         elif self.direcao == "alta":
-            pacote = CallSpread(self.ativo, self.nivel_strike, self.nivel_cap, self.vencimento)
+            pacote = CallSpread(self.ativo, self.nivel_strike, self.nivel_cap, self.vencimento, liquidacao)
         else:
-            pacote = comprada - Vanilla(self.ativo, self.nivel_cap, self.vencimento, "put")
+            pacote = comprada - Vanilla(self.ativo, self.nivel_cap, self.vencimento, "put", liquidacao)
         return self.quantidade * pacote
 
     def payoff_opcoes(self, finais: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -295,7 +313,7 @@ class Participacao(TermsheetBase):
         return livres
 
     def descricao(self) -> str:
-        partes = [f"COE {self.ativo}: proteção {_pct(self.protecao)}",
+        partes = [f"COE {self._nome_ativo()}: proteção {_pct(self.protecao)}",
                   f"participação {_pct(self.participacao)} na {self.direcao}"]
         if self.cap is not None:
             partes.append(f"cap {_pct(self.cap)}")

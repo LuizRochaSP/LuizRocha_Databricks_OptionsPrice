@@ -84,7 +84,7 @@ def _parametros(estado: EstadoMercado, ativo: str, nivel_vol: float, prazo: floa
     r_dom = estado.curva(cambio.cotacao).taxa_em(prazo)
     rho = estado.correlacao(ativo, quanto.par)
     # Mesma conta do `quanto_market_data`: drift = r_ext - q - rho sigma_S sigma_X; q_eq = r_dom - drift.
-    drift = r_ativo - q + (-rho * vol * cambio.vol)
+    drift = r_ativo - q + (-rho * vol * cambio.vol_em(prazo))
     fator = 1.0 if quanto.cambio_fixo is None else float(quanto.cambio_fixo)
     return _Parametros(m.spot, r_dom, r_dom - drift, vol, fator, cambio.cotacao)
 

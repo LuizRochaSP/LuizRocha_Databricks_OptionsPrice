@@ -17,6 +17,8 @@
 - Avisos: prazo além da superfície ou do último vértice DI, vol fora dos strikes com dados, vencimentos descartados
   por falta de pontos, pontos tirados porque a call subia com o strike e perda de convexidade nos vencimentos do
   prazo, margem fora do alcance.
+- No S&P 500 em reais (termsheet com `quanto`): câmbio, vol do câmbio, correlação, o ajuste Quanto do drift no
+  strike e o forward, o r USD e o q do SPX no prazo (ACT/365). O DV01 sai por moeda: DI pré e juros em USD.
 
 `texto()` é o relatório para enviar; `como_dict()` é o JSON que o notebook grava.
 """
@@ -34,7 +36,9 @@ from ibov_barrier.coe.titulo import percentual_cdi_de_spread
 from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas
 from ibov_barrier.produtos.mercado import EstadoMercado
 
-SCHEMA_ESTRUTURACAO = 3  # 2 (A6): vol cotada e do pricer, regra por vencimento, cobertura; 3: limpeza dos pontos
+# 2 (A6): vol cotada e do pricer, regra por vencimento, cobertura; 3: limpeza dos pontos; 4: S&P 500 em reais
+# (termsheet.quanto, mercado.quanto, DV01 por moeda nas gregas).
+SCHEMA_ESTRUTURACAO = 4
 
 
 LIMPEZA_DA_SUPERFICIE = ("só opções fora do dinheiro; sai o menor conjunto de pontos para a call não subir com o "
@@ -86,6 +90,7 @@ class Estruturacao:
     cobertura: tuple[dict, ...] = ()
     prazo_cobertura: int | None = None
     min_pontos: int | None = None
+    quanto: dict | None = None
 
     @property
     def termsheet_final(self) -> TermsheetBase:
@@ -113,7 +118,7 @@ class Estruturacao:
             "custos": dict(self.custos),
             "mercado": {"spread_emissor_bp": d.spread_emissor_bp, "taxa_pre": self.taxa_pre,
                         "taxa_emissor": d.taxa_emissor, "percentual_cdi": self.percentual_cdi,
-                        "vols": [asdict(v) for v in self.vols]},
+                        "vols": [asdict(v) for v in self.vols], "quanto": self.quanto},
             "decomposicao": d.como_dict(),
             "solver": None if self.solucao is None else self.solucao.como_dict(),
             "termsheet_final": termsheet(self.termsheet_final),
@@ -141,11 +146,22 @@ class Estruturacao:
             linhas.append(f"Rodada: {p['validation_file']} | {p['results_file']} | SHA-256 {p['results_sha256'][:12]}… "
                           f"| mercado {p['market_date']} | {p['validation_decision']} "
                           f"(WARN {p['validation_warn_count']})")
-        cdi = "" if self.percentual_cdi is None else f" ({_br(self.percentual_cdi, 1)}% do CDI)"
+            if "quanto_file" in p:
+                linhas.append(f"Câmbio e correlação: {p['quanto_file']} (janela {p.get('janela') or '?'}) | curva DI: "
+                              f"{p.get('sprd_file')} de {p.get('sprd_date')}, até {p.get('curva_di_ultimo_du')} DU")
+        cdi ="" if self.percentual_cdi is None else f" ({_br(self.percentual_cdi, 1)}% do CDI)"
         spread = _br(d.spread_emissor_bp, 1).removesuffix(",0")
         linhas.append(f"Mercado: {ts.ativo} {_br(self.spot)} | DI pré no prazo {_pct(self.taxa_pre)} a.a. | spread do "
                       f"emissor {spread} bp{cdi}, informado à mão (decisão 2 da seção 8) | "
                       f"taxa do emissor {_pct(d.taxa_emissor)} a.a.")
+        if self.quanto:
+            q = self.quanto
+            linhas.append(f"Quanto ({q['par']}): câmbio {_br(q['cambio'], 4)} | vol do câmbio {_pct(q['vol_cambio'])} | "
+                          f"correlação {ts.ativo} x câmbio {_br(q['correlacao'], 3)} | ajuste do drift no strike "
+                          f"{_pct(q['ajuste_drift'])} a.a. (−ρ·σ_{ts.ativo}·σ_câmbio)")
+            linhas.append(f"{ts.ativo} no prazo (ACT/365, T {_br(q['t'], 4)}): forward {_br(q['forward'])} | r "
+                          f"{q['moeda_ativo']} {_pct(q['taxa_ativo'])} | dividendos {_pct(q['dividendos'])} "
+                          f"(taxas contínuas)")
         if self.vols:
             linhas.append("Vol cotada: " + " | ".join(
                 f"{v.rotulo} {_pct(v.fracao)} ({_br(v.nivel)}) {_pct(v.vol)}, {v.regra}" for v in self.vols))
@@ -189,7 +205,9 @@ class Estruturacao:
                    f"  Delta: {_brl(delta)} por ponto | {_brl(delta * um_pct)} por +1% do {ativo}",
                    f"  Gamma: P&L de 2ª ordem para ±1% do {ativo}: {_brl(0.5 * gamma * um_pct ** 2)}",
                    f"  Vega: {_brl(vega)} por +1 ponto de vol",
-                   f"  DV01 (DI pré, paralelo): {_brl(sum(g.dv01.values()))} por +1 bp"]
+                   f"  DV01 (DI pré, paralelo): {_brl(g.dv01.get(ts.moeda, 0.0))} por +1 bp"]
+        linhas += [f"  DV01 (juros em {moeda}, paralelo): {_brl(valor)} por +1 bp" for moeda, valor in g.dv01.items()
+                   if moeda != ts.moeda]
         maiores = [kv for kv in sorted(self.dv01_vertices.items(), key=lambda kv: -abs(kv[1]))[:3]
                    if abs(kv[1]) >= 0.005]
         if maiores:
@@ -199,7 +217,7 @@ class Estruturacao:
         linhas.append(f"  Theta: {_brl(g.theta)} por dia útil")
         linhas.append("  Por perna (delta por +1% | vega | DV01 | CS01): " + " ; ".join(
             f"{perna} {_brl(x.delta.get(ativo, 0.0) * um_pct)} | {_brl(x.vega.get(ativo, 0.0))} | "
-            f"{_brl(sum(x.dv01.values()))} | {_brl(x.cs01 or 0.0)}" for perna, x in self.gregas.items()
+            f"{_brl(x.dv01.get(ts.moeda, 0.0))} | {_brl(x.cs01 or 0.0)}" for perna, x in self.gregas.items()
             if perna != "COE"))
 
         linhas += ["", "Avisos:"] + ([f"  - {a}" for a in self.avisos] or ["  (nenhum)"])
@@ -246,6 +264,28 @@ def _vols(ts: TermsheetBase, estado: EstadoMercado) -> tuple[NivelVol, ...]:
             t, vol, regra = ts.vencimento, vol_pricer, "plana"
         saida.append(NivelVol(rotulo, nivel, nivel / ts.nivel_inicial, float(vol), regra, vol_pricer, float(t)))
     return tuple(saida)
+
+
+def _quanto(ts: TermsheetBase, estado: EstadoMercado, vols) -> dict | None:
+    """Os números do Quanto no prazo do COE, por ano corrido (a base em que as vols foram medidas)."""
+    par = getattr(ts, "quanto", None)
+    if not par:
+        return None
+    mercado = estado.ativo(ts.ativo)
+    cambio = estado.cambio(par)
+    rho = estado.correlacao(ts.ativo, par)
+    superficie = mercado.vol
+    prazo = ts.vencimento
+    t = float(superficie.tempo_superficie(prazo)) if hasattr(superficie, "tempo_superficie") else prazo
+    vol_cambio = float(getattr(cambio.vol, "vol_anual", cambio.vol_em(prazo)))
+    vol_strike = next((v.vol for v in vols if v.rotulo == "strike"), float(mercado.vol_em(ts.nivel_inicial, prazo)))
+    taxa = float(estado.curva(mercado.moeda).taxa_em(prazo)) * prazo / t
+    dividendos = float(mercado.dividendos_em(prazo)) * prazo / t
+    forward = (float(superficie.forward(prazo, t)) if hasattr(superficie, "forward")
+               else float(mercado.spot) * math.exp((taxa - dividendos) * t))
+    return {"par": par, "cambio": float(np.asarray(cambio.spot)), "vol_cambio": vol_cambio, "correlacao": rho,
+            "vol_ativo_strike": float(vol_strike), "ajuste_drift": -rho * float(vol_strike) * vol_cambio, "t": t,
+            "moeda_ativo": mercado.moeda, "taxa_ativo": taxa, "dividendos": dividendos, "forward": forward}
 
 
 def _avisos(ts: TermsheetBase, estado: EstadoMercado, vols, solucao) -> list[str]:
@@ -335,4 +375,5 @@ def estruturar(termsheet: TermsheetBase, estado: EstadoMercado, *, preco_emissao
                         gregas=gregas_pernas, dv01_vertices=vertices, vols=vols, taxa_pre=taxa_pre,
                         percentual_cdi=cdi, avisos=tuple(list(avisos) + _avisos(final, estado, vols, solucao)),
                         spot=float(estado.ativo(termsheet.ativo).spot), data_mercado=estado.data,
-                        cobertura=cobertura, prazo_cobertura=prazo_cobertura, min_pontos=min_pontos)
+                        cobertura=cobertura, prazo_cobertura=prazo_cobertura, min_pontos=min_pontos,
+                        quanto=_quanto(final, estado, vols))

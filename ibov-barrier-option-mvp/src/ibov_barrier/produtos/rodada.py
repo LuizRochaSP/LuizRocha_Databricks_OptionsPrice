@@ -186,17 +186,25 @@ def ultima_rodada_aprovada(pasta: Path | str, prefixo: str = "superficieVol", *,
 
 # ----------------------------------------------------------------------------------- bases de tempo
 
-def tempo_act365_b3(data_mercado: date) -> Callable[[float], float]:
+def tempo_act365_b3(data_mercado: date, *, calendario=None, origem: date | None = None) -> Callable[[float], float]:
     """Conversão do prazo DU/252 para o T ACT/365 da superfície, pelo calendário da B3 (exige `exchange_calendars`).
 
     DU inteiro: dias corridos entre `data_mercado` e a sessão de número DU depois dela, sobre 365. É a conta do 01
     para um vencimento que cai numa sessão: `tenor_bd = business_days(data, vencimento)` e
     `T = (vencimento − data) / 365`. DU fracionário (o theta anda um pedaço de DU): linear entre os dois inteiros.
-    Além do último dia do calendário publicado, projeta dias de semana, como `business_days`.
-    """
-    from ibov_barrier.di_curve.conventions import bvmf_calendar
+    Além do último dia do calendário, projeta dias de semana, como `business_days`.
 
-    cal = bvmf_calendar()
+    - `calendario`: o calendário da B3. Padrão: o da `di_curve`, que vai até hoje + 1 ano. O S&P 500 em reais passa
+      o calendário estendido de `rodada_spx`, porque o COE dele passa de um ano.
+    - `origem`: a data de onde os dias corridos contam (padrão: `data_mercado`). No S&P 500, a data de mercado do
+      SPX, a base do T da superfície dele.
+    """
+    if calendario is None:
+        from ibov_barrier.di_curve.conventions import bvmf_calendar
+
+        calendario = bvmf_calendar()
+    cal = calendario
+    origem = data_mercado if origem is None else origem
     fim = cal.last_session.date()
     sessoes: list[date] = []
     if data_mercado < fim:
@@ -207,14 +215,14 @@ def tempo_act365_b3(data_mercado: date) -> Callable[[float], float]:
 
     def dias(n: int) -> int:
         if n <= 0:
-            return 0
+            return (data_mercado - origem).days
         if n not in cache:
             if n <= len(sessoes):
                 d = sessoes[n - 1]
             else:
                 d = np.busday_offset(np.datetime64(base + timedelta(days=1)), n - len(sessoes) - 1,
                                      roll="forward").astype("datetime64[D]").item()
-            cache[n] = (d - data_mercado).days
+            cache[n] = (d - origem).days
         return cache[n]
 
     def converter(prazo: float) -> float:
@@ -323,6 +331,8 @@ class SuperficieVol:
     - `tipos`: "CALL" ou "PUT" de cada ponto, opcional; com ele, só os pontos fora do dinheiro entram.
     - `negocios`: negócios de cada ponto, opcional; desempata a limpeza.
     - `limpeza`: tira os pontos em que a call sobe com o strike (padrão). `False` só para comparação.
+    - `forward_superficie`: F em função do T da superfície. Com ele, `curva` e `dividendos` não entram no forward:
+      é o caso do S&P 500, em que o k de cada ponto vem do forward da paridade do vencimento.
 
     `__call__` e `com_regra` dão a vol do pricer (reescalada para a base do ativo); `cotada` dá a vol da superfície.
     """
@@ -339,6 +349,7 @@ class SuperficieVol:
     tipos: np.ndarray | None = None
     negocios: np.ndarray | None = None
     limpeza: bool = True
+    forward_superficie: Callable[[float], float] | None = None
     _vencimentos: tuple = field(default=(), init=False, repr=False)
     _descartados: tuple = field(default=(), init=False, repr=False)
     _linear: object = field(default=None, init=False, repr=False)
@@ -417,8 +428,11 @@ class SuperficieVol:
         return float(prazo) if self.prazo_superficie is None else float(self.prazo_superficie(prazo))
 
     def forward(self, prazo: float, t_sup: float | None = None) -> float:
-        """F pela conta do 01: spot · e^((r − q)·T), com r e q no prazo do ativo e T o da superfície."""
+        """F pela conta do 01: spot · e^((r − q)·T), com r e q no prazo do ativo e T o da superfície. Com
+        `forward_superficie`, F(T) vem dele."""
         t = self.tempo_superficie(prazo) if t_sup is None else float(t_sup)
+        if self.forward_superficie is not None:
+            return float(self.forward_superficie(t))
         r = float(self.curva.taxa_em(prazo))
         q = float(self.dividendos(prazo))
         return self.spot * math.exp((r - q) * t)

@@ -9,8 +9,9 @@
   A6 em andamento: a primeira rodada real (27/11) achou a falha da vol fora do casco, corrigida em 29/11 (regra por
   vencimento, vol em ACT/365, cobertura e cap máximo do solver). A rodada de 27/11 achou arbitragem estática
   nos pontos (call subindo com o strike), tratada também em 29/11 com a limpeza dos pontos. As três rodadas do
-  notebook 12 rodaram no Databricks em 30/11, com o solver resolvendo onde a margem alvo é possível. Falta a
-  conferência da margem com os DIEs públicos.
+  notebook 12 rodaram no Databricks em 30/11, com o solver resolvendo onde a margem alvo é possível. Em 91 DU o
+  COE do Ibovespa com 100% de proteção não fecha; o S&P 500 em reais ficou pronto no código em 30/11 (falta rodar
+  no Databricks). Falta também a conferência da margem com os DIEs públicos.
   As decisões 1 e 6 da seção 8 foram tomadas em 25/11.
 - **Substitui:** a primeira versão deste plano (`PLANO_TABELAS_VAR_AMERICANO.md`, commit `73dbc8b`). Aquela versão
   tratava só das tabelas Delta, do VaR e do exercício americano.
@@ -158,6 +159,7 @@ src/ibov_barrier/
     adaptadores.py  Vanilla, CallSpread, Digital, BarreiraSimples, OneTouch, NoTouch, Quanto
     gregas.py       gregas por diferenças finitas sobre a interface
     rodada.py       última rodada aprovada e o EstadoMercado do IBOV com as regras do 01 (A5, pronto)
+    rodada_spx.py   EstadoMercado do S&P 500 em reais: SPX do 07/11, câmbio do 09, curva DI longa (A6)
   coe/        termsheet, perna de título, composição, solver, catálogo de estruturas
     titulo.py       Titulo, desconto do emissor, conversão entre % do CDI e spread (A2, pronto)
     estrutura.py    TermsheetBase, Participacao, COE, Decomposicao, ParametroLivre (A3, pronto)
@@ -482,6 +484,32 @@ reservas de 4%, spread do emissor de 100 bp):
 - Ajuste de 30/11: o RESULTS grava o T com 10 casas, e o T do prazo (138/365) caía 2e-11 antes do vencimento de
   91 DU. A regra trazia o de 72 DU com peso desprezível (2,5e-10), e os avisos falavam dele. A tolerância no T
   passou a 1e-9.
+
+**S&P 500 em reais** (código em 30/11/2026; 20 testes em `tests/test_produtos_spx.py`). O mesmo COE (título + call
+spread) sobre o SPX, pago em reais sem câmbio (Quanto), em prazos de COE de verdade (2 a 3 anos), que o book do
+Ibovespa não alcança:
+- **Fontes** (`produtos/rodada_spx.py`): a rodada aprovada do SPX (`RESULTS_spx_superficie` do 07 com a
+  `VALIDATION_spx_superficie` do 11, SHA-256 conferido); câmbio, vol do câmbio e correlação do `RESULTS_quanto` do 09
+  da mesma data; a curva DI1 inteira do SPRD da B3 (notebook 00).
+- **Curva DI longa.** A do RESULTS do 01 para em cerca de um ano, porque o calendário da B3 da `exchange_calendars`
+  vai, por padrão, até hoje + 1 ano, e o leitor do DI1 descarta os contratos depois dele. O COE lê o SPRD com o
+  calendário estendido até 2045 (os feriados da B3 são regras e a biblioteca os gera). Nos contratos que o leitor da
+  `di_curve` lê, a curva é a mesma (teste), e o notebook 12 confere as duas quando há rodada do IBOV da mesma data.
+  A `di_curve` e o notebook 01 não mudam.
+- **Quanto.** O termsheet ganhou `quanto="USDBRL"`. O pacote de opções usa o adaptador `Quanto` com câmbio fixo 1
+  (a quantidade já converte pontos em reais), drift com −ρ·σ_SPX·σ_câmbio e desconto na curva DI.
+- **Dois relógios.** O prazo do COE é DU/252 desde a data da B3; o SPX vive em ACT/365 desde a data dele. O prazo
+  vira data pela B3, e r USD, q e as vols do SPX e do câmbio entram no prazo do COE com o mesmo total no T ACT/365
+  (forward, variância e covariância iguais). A vol do câmbio passou a aceitar uma função do prazo.
+- **Forward entre vencimentos:** ln(F/S) linear em T; fora deles, a taxa da ponta. A superfície é a mesma
+  `SuperficieVol` do IBOV, com o k de cada ponto vindo do forward da paridade (`forward_superficie`).
+- **Relatório e JSON** (schema 4): bloco Quanto (câmbio, vol, correlação, ajuste do drift no strike, forward, r USD e
+  q no prazo) e DV01 por moeda (DI pré e juros em USD).
+- **Notebook 12:** widget `ativo` (`ibov` ou `spx`) e `pasta_dados` (a pasta `data` do Git folder de produção, só
+  leitura).
+- **Testes de referência independente:** as opções do COE batem com a fórmula fechada do Quanto
+  (`price_quanto_vanilla`) com o smile de cada strike, e com um Monte Carlo conjunto do SPX e do câmbio na medida do
+  dólar, que não usa o ajuste −ρσσ (ele sai da covariância), dentro de 4 erros-padrão.
 
 Proposta original:
 - **O caso:** capital protegido de 100% com participação no Ibovespa e cap, ou seja, título + call spread.

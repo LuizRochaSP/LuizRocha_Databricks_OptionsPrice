@@ -198,17 +198,25 @@ class MercadoAtivo:
 
 @dataclass(frozen=True)
 class MercadoCambio:
-    """Câmbio `base`/`cotacao` (USDBRL: BRL por 1 USD) e a sua vol."""
+    """Câmbio `base`/`cotacao` (USDBRL: BRL por 1 USD) e a sua vol.
+
+    `vol`: número ou função do prazo, `vol(prazo)`. O S&P 500 em reais usa a função: a vol do câmbio é estimada
+    por ano corrido e entra no prazo do COE (DU/252) com a mesma variância total.
+    """
 
     spot: Numero
-    vol: float
+    vol: float | Callable[[float], float]
     base: str = "USD"
     cotacao: str = "BRL"
 
     def __post_init__(self):
         object.__setattr__(self, "spot", _como_numero(self.spot))
-        if np.any(np.asarray(self.spot) <= 0) or not np.isfinite(self.vol) or self.vol < 0:
+        vol_ruim = not callable(self.vol) and (not np.isfinite(self.vol) or self.vol < 0)
+        if np.any(np.asarray(self.spot) <= 0) or vol_ruim:
             raise ValueError("câmbio deve ser positivo e a vol não negativa")
+
+    def vol_em(self, prazo: float) -> float:
+        return float(self.vol(prazo)) if callable(self.vol) else float(self.vol)
 
     def _tamanho(self) -> int:
         return _tamanho(self.spot)
