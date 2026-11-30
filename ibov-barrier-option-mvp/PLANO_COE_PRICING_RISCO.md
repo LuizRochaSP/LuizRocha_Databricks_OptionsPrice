@@ -8,8 +8,9 @@
   do preço de emissão) implementados em 25/11/2026; A4 (solver da margem alvo) e A5 (notebook 12) em 26/11/2026.
   A6 em andamento: a primeira rodada real (27/11) achou a falha da vol fora do casco, corrigida em 29/11 (regra por
   vencimento, vol em ACT/365, cobertura e cap máximo do solver). A rodada de 27/11 achou arbitragem estática
-  nos pontos (call subindo com o strike), tratada também em 29/11 com a limpeza dos pontos. Próximo: repetir as
-  rodadas do notebook 12.
+  nos pontos (call subindo com o strike), tratada também em 29/11 com a limpeza dos pontos. As três rodadas do
+  notebook 12 rodaram no Databricks em 30/11, com o solver resolvendo onde a margem alvo é possível. Falta a
+  conferência da margem com os DIEs públicos.
   As decisões 1 e 6 da seção 8 foram tomadas em 25/11.
 - **Substitui:** a primeira versão deste plano (`PLANO_TABELAS_VAR_AMERICANO.md`, commit `73dbc8b`). Aquela versão
   tratava só das tabelas Delta, do VaR e do exercício americano.
@@ -461,6 +462,26 @@ curtos, as opções dentro do dinheiro davam vols de 48% a 62%. Correção de 29
 - Teste de regressão com os pontos reais de 72 e 91 DU de 27/11: sem a limpeza o solver do cap recusa, com ela
   resolve.
 - A rodada 2 (cap resolvido) passa a pedir 0,5% de margem: com 100% de proteção a 91 DU, a margem máxima é 0,84%.
+
+Terceira rodada no Databricks em 30/11 (pasta de teste no `0c1c0c1`, rodada aprovada de 27/11, 91 DU, custos e
+reservas de 4%, spread do emissor de 100 bp):
+- A grade do cap ficou monotônica nas duas faixas, sem nenhuma subida: a margem vai de 0,84%, com o cap perto de
+  zero, a −5,97%.
+- Termsheet digitado (proteção 100%, participação 100%, cap 20%): título 95,16%, opções 5,74%, margem −4,90%. Sem
+  cap, as opções custam 6,81% e a margem é −5,97%.
+- Rodada 1, proteção resolvida para 2% de margem com cap de 20%: proteção de 92,75% (título 88,26%).
+- Rodada 2, cap resolvido para 0,5% de margem: cap de 0,53% (opções 0,34%).
+- Rodada 3, participação resolvida sem cap para 2% de margem: inviável. A maior margem é 0,84%, com participação 0.
+- Vols: 17,86% no strike (91 DU, interpolada) e 21,38% no cap de 120% (plana em k além da call de 210 mil, a 118,9%
+  do S0). A limpeza não mudou nenhuma vol destas rodadas: o strike e os dois caps usam só pontos que ficaram, e
+  os dois pontos tirados estão entre 105% e 110% do S0. Ela tirou só as subidas da grade, que o solver exige.
+- Conferência com o 01: r, q e a vol pela regra do 01 dentro dos limites; a vol pela regra do COE fica 1,1 ponto
+  acima, diferença de modelo.
+- Com 100% de proteção a 91 DU, o título custa 95,16% e os custos 4%: sobram 0,84% para opções e margem. É o
+  problema conhecido abaixo, agora em números.
+- Ajuste de 30/11: o RESULTS grava o T com 10 casas, e o T do prazo (138/365) caía 2e-11 antes do vencimento de
+  91 DU. A regra trazia o de 72 DU com peso desprezível (2,5e-10), e os avisos falavam dele. A tolerância no T
+  passou a 1e-9.
 
 Proposta original:
 - **O caso:** capital protegido de 100% com participação no Ibovespa e cap, ou seja, título + call spread.

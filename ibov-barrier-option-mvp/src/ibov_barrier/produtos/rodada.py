@@ -78,7 +78,9 @@ REGRA_FORA_DOS_STRIKES = "fora dos strikes (vol plana em k)"
 REGRA_ANTES_DO_PRIMEIRO = "antes do primeiro vencimento (vol plana em T)"
 REGRA_DEPOIS_DO_ULTIMO = "depois do último vencimento (vol plana em T)"
 
-_TOL_T = 1e-12
+# O RESULTS grava o T com 10 casas (138/365 vira 0,3780821918), e o T calculado pelo calendário difere disso em
+# até 5e-11. Vencimentos distam pelo menos um dia (0,0027), então 1e-9 junta os dois sem confundir vencimentos.
+_TOL_T = 1e-9
 _TOL_K = 1e-12
 _TOL_CALL = 1e-12  # em fração do forward
 

@@ -459,6 +459,20 @@ class TestCoberturaEPoucosPontos(unittest.TestCase):
         self.assertIsNone(prazo_por_cobertura(self.sup, [100.0, 120.0], prazo_minimo_du=63))
         self.assertIsNone(prazo_por_cobertura(self.sup, [300.0]))
 
+    def test_t_arredondado_do_results_cai_no_vencimento(self):
+        # O RESULTS grava o T com 10 casas: em 27/11, 138/365 virou 0,3780821918 (91 DU). O T calculado pelo
+        # calendário tem de cair nesse vencimento, sem trazer o vizinho de 72 DU para a regra e os avisos.
+        ks = np.array([-0.1, 0.0, 0.1])
+        pontos = np.array([(k, round(dias / 365, 10)) for dias in (105, 138) for k in ks])
+        sup = SuperficieVol(spot=100.0, curva=CurvaPlana(0.10), dividendos=lambda prazo: 0.0, pontos=pontos,
+                            vols=np.array([0.20, 0.19, 0.18, 0.22, 0.21, 0.20]), du=np.array([72] * 3 + [91] * 3))
+        self.assertNotEqual(138 / 365, round(138 / 365, 10))
+        self.assertEqual([v.dias_uteis for v in sup.vencimentos_usados(138 / 365)], [91])
+        self.assertEqual([v.dias_uteis for v in sup.vencimentos_usados(120 / 365)], [72, 91])
+        vol, regra = sup._por_vencimento(0.0, 138 / 365)
+        self.assertAlmostEqual(vol, 0.21, places=15)
+        self.assertEqual(regra, REGRA_INTERPOLADA)
+
     def test_estado_avisa_quando_o_t_do_01_nao_bate_com_o_calendario(self):
         objetos = {"metadata": _metadata(), "curve": _curva(), "surface_data": _superficie()}
         objetos["surface_data"].loc[objetos["surface_data"]["tenor_bd"] == 63, "T"] += 2 / 365
