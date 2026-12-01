@@ -17,6 +17,12 @@ as que o COE usaria naquele dia.
 **Covariância EWMA** (RiskMetrics): Σ_t = λ·Σ_{t-1} + (1 − λ)·x_t·x_tᵀ, média zero, λ = 0,94. Começa na covariância
 amostral das primeiras `inicio` variações. O peso efetivo fica nas últimas ~1/(1 − λ) ≈ 17 observações.
 
+**Choques de evento.** As eleições de 2026 deixaram variações reais muito acima do normal (05/10: Ibovespa +7,4%,
+DI −33 bp; 26/10: Ibovespa −14,9%, DI +89 bp, vol −5,6 pontos). A EWMA as mantém, como deve. Para o risco "de tempos
+normais", `covariancia_ewma(..., aparar=k)` corta cada variação em ±k desvios robustos (1,4826 × mediana dos desvios
+absolutos) antes da recursão e lista o que cortou; `eventos` lista os dias acima desse limite. Os choques de evento
+ficam para os cenários históricos (`pnl_historico`, em `var.py`): cada variação real aplicada ao produto de hoje.
+
 Fatores conjuntos do S&P 500 e do câmbio (séries do notebook 09) e o spread do emissor ficam para a segunda parte.
 """
 from __future__ import annotations
@@ -135,6 +141,8 @@ class CovarianciaEWMA:
     lam: float
     observacoes: int
     ultima_data: pd.Timestamp | None
+    aparar: float | None = None       # k desvios robustos; None = sem corte
+    aparados: tuple = ()              # (data, fator, variação, valor usado) das variações cortadas
 
     @property
     def desvios(self) -> pd.Series:
@@ -153,19 +161,56 @@ class CovarianciaEWMA:
         return pd.DataFrame({"desvio_diario": d, "desvio_anual": d * math.sqrt(DU_ANO)})
 
 
+def desvio_robusto(x) -> float:
+    """1,4826 × mediana dos desvios absolutos: o desvio-padrão de uma normal, sem o peso dos pontos fora da curva."""
+    x = np.asarray(x, dtype=float)
+    return float(1.4826 * np.median(np.abs(x - np.median(x))))
+
+
+def eventos(variacoes_diarias: pd.DataFrame, *, k: float = 5.0, fatores=FATORES) -> pd.DataFrame:
+    """Os dias em que algum fator passou de k desvios robustos: as variações, quantos desvios e quais fatores."""
+    v = variacoes_diarias.dropna(subset=list(fatores))
+    linhas = []
+    limites = {f: k * desvio_robusto(v[f]) for f in fatores}
+    for data, linha in v.iterrows():
+        acima = [f for f in fatores if limites[f] > 0 and abs(linha[f]) > limites[f]]
+        if acima:
+            linhas.append({"market_date": data, "du": linha.get("du"), **{f: linha[f] for f in fatores},
+                           **{f"desvios_{f}": linha[f] / (limites[f] / k) for f in fatores},
+                           "fatores": ", ".join(acima)})
+    colunas = ["market_date", "du", *fatores, *[f"desvios_{f}" for f in fatores], "fatores"]
+    return pd.DataFrame(linhas, columns=colunas)
+
+
 def covariancia_ewma(variacoes_diarias: pd.DataFrame, *, fatores=FATORES, lam: float = LAMBDA_EWMA,
-                     inicio: int = 10) -> CovarianciaEWMA:
+                     inicio: int = 10, aparar: float | None = None) -> CovarianciaEWMA:
     """Σ_t = λ·Σ_{t-1} + (1 − λ)·x_t·x_tᵀ (média zero), a partir da covariância amostral (média zero) das primeiras
-    `inicio` variações."""
+    `inicio` variações.
+
+    `aparar=k`: antes, corta cada variação em ±k desvios robustos do seu fator (o risco "de tempos normais", sem os
+    choques de evento); o que foi cortado fica em `aparados`."""
     if not 0.0 < lam < 1.0:
         raise ValueError("lambda entre 0 e 1")
-    x = variacoes_diarias[list(fatores)].dropna().to_numpy(dtype=float)
+    if aparar is not None and aparar <= 0:
+        raise ValueError("aparar deve ser positivo (em desvios robustos)")
+    v = variacoes_diarias.dropna(subset=list(fatores))
+    x = v[list(fatores)].to_numpy(dtype=float)
     if len(x) < max(inicio, 2):
         raise ValueError(f"poucas variações para a covariância: {len(x)} (mínimo {max(inicio, 2)})")
+    aparados = []
+    if aparar is not None:
+        x = x.copy()
+        for j, f in enumerate(fatores):
+            limite = aparar * desvio_robusto(x[:, j])
+            for i in np.flatnonzero(np.abs(x[:, j]) > limite):
+                usado = float(np.sign(x[i, j]) * limite)
+                aparados.append((v.index[i], f, float(x[i, j]), usado))
+                x[i, j] = usado
     sigma = x[:inicio].T @ x[:inicio] / inicio
     for linha in x[inicio:]:
         sigma = lam * sigma + (1.0 - lam) * np.outer(linha, linha)
     nomes = list(fatores)
     ultima = variacoes_diarias.dropna(subset=nomes).index[-1] if len(x) else None
     return CovarianciaEWMA(fatores=tuple(nomes), matriz=pd.DataFrame(sigma, index=nomes, columns=nomes), lam=float(lam),
-                           observacoes=int(len(x)), ultima_data=ultima)
+                           observacoes=int(len(x)), ultima_data=ultima, aparar=aparar,
+                           aparados=tuple(sorted(aparados, key=lambda a: (a[0], a[1]))))

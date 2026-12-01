@@ -6,15 +6,15 @@
 - `fatores`: séries diárias dos fatores do Ibovespa e a covariância EWMA (B2).
 """
 from ibov_barrier.risco.cenarios import CenariosFatores, CenariosSpot, cenarios_fatores, cenarios_spot
-from ibov_barrier.risco.fatores import (FATORES, CovarianciaEWMA, covariancia_ewma, objetos_da_execucao,
-                                       series_diarias, variacoes)
+from ibov_barrier.risco.fatores import (FATORES, CovarianciaEWMA, covariancia_ewma, desvio_robusto, eventos,
+                                       objetos_da_execucao, series_diarias, variacoes)
 from ibov_barrier.risco.tabelas import MERCADOS, Historico, diario, ler_historico
 from ibov_barrier.risco.var import (ResultadoVaR, comparar, probabilidade_de_toque, valores_nos_cenarios,
-                                    var_contrato_referencia, var_delta_gamma, var_es, var_fatores,
-                                    var_reprecificacao)
+                                    pnl_historico, var_contrato_referencia, var_delta_gamma, var_es,
+                                    var_fatores, var_reprecificacao)
 
 __all__ = ["FATORES", "MERCADOS", "CenariosFatores", "CenariosSpot", "CovarianciaEWMA", "Historico", "ResultadoVaR",
            "cenarios_fatores", "cenarios_spot", "comparar", "covariancia_ewma", "diario", "objetos_da_execucao",
-           "series_diarias", "variacoes", "var_fatores",
+           "series_diarias", "variacoes", "var_fatores", "desvio_robusto", "eventos", "pnl_historico",
            "ler_historico", "probabilidade_de_toque", "valores_nos_cenarios", "var_delta_gamma", "var_es",
            "var_contrato_referencia", "var_reprecificacao"]

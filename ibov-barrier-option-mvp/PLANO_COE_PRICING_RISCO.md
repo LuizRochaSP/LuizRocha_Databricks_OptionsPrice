@@ -777,6 +777,19 @@ decomposição foi conferida.
     A saída traz o VaR e o ES por fator, a soma dos isolados, o conjunto e a diversificação.
   - Só fórmula fechada por enquanto (o COE de participação). Faltam o S&P 500 e o câmbio (séries do notebook 09), o
     spread do emissor e os choques de vol e de curva por prazo.
+  - **Na pasta real (Genie, 01/12):** 76 pregões (03/08 a 30/11/2026; as 4 rodadas de 21 a 24/09 descartadas). Os
+    desvios EWMA saíram 2 a 3 vezes acima dos robustos (spot 2,59% contra 1,09% ao dia; DI 14,4 contra 3,5 bp), puxados
+    por choques reais das eleições de 2026, confirmados pelo usuário: 05/10 (Ibovespa +7,4%, DI −33 bp, vol −3,1 pontos,
+    depois do 1º turno), 26/10 (Ibovespa −14,9%, DI +89 bp, vol −5,6 pontos, depois do 2º turno) e 26/11 (Ibovespa
+    +5,9%). A vol cai depois do evento resolvido. VaR conjunto do COE de 30/11 (71 DU, cap 20%, participação 46,87%):
+    1,38% do nominal; diversificação −16%.
+  - **Decisão de 01/12:** os choques de evento ficam. Três visões:
+    - EWMA, a principal;
+    - "tempos normais": `covariancia_ewma(..., aparar=5)` corta as variações em ±5 desvios robustos, e `eventos`
+      lista os dias cortados;
+    - cenários históricos: `pnl_historico` aplica cada variação real ao produto de hoje, com reprecificação
+      completa.
+  - A vol ATM de 63 DU tem ruído próprio (20,1% → 14,3% → 20,3% entre 25 e 30/11): comparar 21, 42 e 63 DU.
 
 **B3. Gregas do COE**
 - Delta, gamma, vega por prazo, theta, DV01 por vértice, sensibilidade ao spread do emissor (CS01) e delta de

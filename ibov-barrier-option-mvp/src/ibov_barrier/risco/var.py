@@ -305,3 +305,37 @@ def var_fatores(produto: Produto, estado: EstadoMercado, cenarios, *, confianca:
     tabela = pd.DataFrame(linhas)
     tabela.attrs.update(valor_base=base, cenarios=cenarios.descricao(), confianca=confianca)
     return tabela, resultados
+
+
+def pnl_historico(produto: Produto, estado: EstadoMercado, variacoes_diarias: pd.DataFrame, *, ativo: str = "IBOV",
+                  moeda: str = "BRL", fatores=("spot", "vol", "taxa")) -> pd.DataFrame:
+    """Cenários históricos (B2): cada variação diária real do histórico aplicada de uma vez ao produto de hoje, com
+    reprecificação completa. O P&L de cada dia é o que a posição faria se aquele movimento se repetisse agora,
+    inclusive os choques de evento (as eleições de 05/10 e 26/10/2026). Ordenado do pior para o melhor.
+
+    O spot vai por S_0·exp(retorno), a vol por deslocamento paralelo e a taxa por `CurvaChocada`. Só fórmula fechada.
+    """
+    from ibov_barrier.produtos.mercado import CurvaChocada
+
+    if any(isinstance(f, _MonteCarlo) for f in _folhas(produto)):
+        raise NotImplementedError("cenários históricos em produto de Monte Carlo: depois do B2")
+    if estado.vetorial:
+        raise ValueError("o estado base deve ser escalar")
+    v = variacoes_diarias.dropna(subset=list(fatores))
+    if v.empty:
+        raise ValueError("sem variações para os cenários históricos")
+    mercado = estado.ativo(ativo)
+    base = float(produto.valor(estado))
+    e = estado
+    if "spot" in fatores:
+        e = e.com_spot(ativo, float(mercado.spot) * np.exp(v["spot"].to_numpy(dtype=float)))
+    if "vol" in fatores:
+        e = e.com_choque_vol(ativo, float(mercado.choque_vol) + v["vol"].to_numpy(dtype=float))
+    if "taxa" in fatores:
+        e = e.com_curva(moeda, CurvaChocada(estado.curva(moeda), v["taxa"].to_numpy(dtype=float)))
+    valores = np.asarray(produto.valor(e), dtype=float)
+    tabela = v[[c for c in ("du", *fatores) if c in v.columns]].copy()
+    tabela["pnl"] = valores - base if valores.shape == (len(v),) else np.full(len(v), float(valores) - base)
+    tabela = tabela.sort_values("pnl")
+    tabela.attrs.update(valor_base=base)
+    return tabela

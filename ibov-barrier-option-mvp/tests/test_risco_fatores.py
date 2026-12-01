@@ -24,8 +24,9 @@ if HAS_DEPS:
     from ibov_barrier.produtos import CurvaChocada, estado_ibov, gregas
     from ibov_barrier.produtos.adaptadores import BarreiraSimples
     from ibov_barrier.results_bundle import write_bundle
-    from ibov_barrier.risco import (cenarios_fatores, covariancia_ewma, ler_historico, objetos_da_execucao,
-                                    series_diarias, var_fatores, variacoes)
+    from ibov_barrier.produtos.mercado import CurvaChocada as _CurvaChocada
+    from ibov_barrier.risco import (cenarios_fatores, covariancia_ewma, desvio_robusto, eventos, ler_historico,
+                                    objetos_da_execucao, pnl_historico, series_diarias, var_fatores, variacoes)
 
 # (dias depois de 24/11/2025, fator do spot, choque na vol da superfície, choque no r contínuo da curva)
 PREGOES = [(0, 1.000, 0.000, 0.0000), (1, 1.010, 0.004, 0.0010), (2, 0.995, -0.002, 0.0005),
@@ -158,6 +159,33 @@ class TestCovarianciaECenarios(unittest.TestCase):
         with self.assertRaises(ValueError):
             covariancia_ewma(self._variacoes(50), lam=1.0)
 
+    def test_choques_de_evento_aparados_e_listados(self):
+        v = self._variacoes(80)
+        self.assertAlmostEqual(desvio_robusto(v["spot"]) / v["spot"].std(), 1.0, delta=0.25)
+        sem = covariancia_ewma(v)
+        nada = covariancia_ewma(v, aparar=50.0)  # limite largo: nada é cortado
+        np.testing.assert_allclose(nada.matriz.to_numpy(), sem.matriz.to_numpy())
+        self.assertEqual(nada.aparados, ())
+        # Um choque como o de 26/10/2026: spot −15%, taxa +89 bp, há 20 pregões.
+        dia = v.index[-20]
+        v.loc[dia, ["spot", "taxa"]] = [-0.15, 89.0]
+        robusto = desvio_robusto(v["spot"])
+        self.assertLess(robusto, 0.02)  # o choque não mexe no desvio robusto
+        com = covariancia_ewma(v)
+        aparada = covariancia_ewma(v, aparar=5.0)
+        self.assertGreater(com.desvios["spot"], 1.5 * aparada.desvios["spot"])  # 0,0227 contra 0,0124
+        self.assertEqual([(d, f) for d, f, _, _ in aparada.aparados if d == dia], [(dia, "spot"), (dia, "taxa")])
+        _, _, original, usado = [a for a in aparada.aparados if a[0] == dia and a[1] == "spot"][0]
+        self.assertEqual(original, -0.15)
+        self.assertAlmostEqual(usado, -5.0 * robusto)
+        ev = eventos(v, k=5.0)
+        self.assertIn(dia, ev["market_date"].tolist())
+        linha = ev.set_index("market_date").loc[dia]
+        self.assertEqual(linha["fatores"], "spot, taxa")
+        self.assertAlmostEqual(linha["desvios_spot"], -0.15 / robusto)
+        with self.assertRaises(ValueError):
+            covariancia_ewma(v, aparar=0.0)
+
     def test_cenarios_tem_a_covariancia_no_horizonte(self):
         matriz = pd.DataFrame(self.SIGMA, index=["spot", "vol", "taxa"], columns=["spot", "vol", "taxa"])
         cen = cenarios_fatores("IBOV", SPOT, matriz, horizonte_du=5, n=200_000, seed=3)
@@ -231,6 +259,22 @@ class TestCurvaEVarFatores(unittest.TestCase):
         self.assertAlmostEqual(t.loc["vol", "var"] / (abs(g.vega["IBOV"]) * 0.3 * z99), 1.0, delta=0.1)
         self.assertAlmostEqual(t.loc["taxa", "var"] / (abs(g.dv01["BRL"]) * 5.0 * z99), 1.0, delta=0.1)
         self.assertGreaterEqual(r["conjunto"].es, r["conjunto"].var)
+
+    def test_cenarios_historicos(self):
+        datas = pd.bdate_range("2026-10-01", periods=5)
+        v = pd.DataFrame({"du": 1, "spot": [0.01, -0.149, 0.002, 0.074, -0.005], "vol": [0.0, -0.056, 0.001, -0.03, 0.002],
+                          "taxa": [2.0, 88.6, -1.0, -32.8, 0.5]}, index=datas)
+        tabela = pnl_historico(self.coe, self.estado, v)
+        self.assertEqual(tabela["pnl"].tolist(), sorted(tabela["pnl"].tolist()))
+        self.assertEqual(tabela.index[0], datas[1])  # o choque de 26/10 é o pior para o COE comprado
+        base = float(self.coe.valor(self.estado))
+        self.assertAlmostEqual(tabela.attrs["valor_base"], base)
+        for data, linha in v.iterrows():  # reavaliando dia a dia, um cenário por vez
+            e = (self.estado.com_spot("IBOV", SPOT * math.exp(linha["spot"])).com_choque_vol("IBOV", linha["vol"])
+                 .com_curva("BRL", _CurvaChocada(self.estado.curva("BRL"), linha["taxa"])))
+            self.assertAlmostEqual(tabela.loc[data, "pnl"], float(self.coe.valor(e)) - base, places=6)
+        with self.assertRaises(ValueError):
+            pnl_historico(self.coe, self.estado, v.iloc[0:0])
 
     def test_monte_carlo_e_estado_errado(self):
         cen = cenarios_fatores("IBOV", SPOT, self.cov, n=100)
