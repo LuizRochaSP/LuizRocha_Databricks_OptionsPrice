@@ -225,6 +225,53 @@ class TestNotebook03(unittest.TestCase):
                                       "diferenca_var_relativa"})
         self.assertEqual(bloco["reprecificacao"]["metodo"], "reprecificacao")
 
+    def _celula(self) -> str:
+        fonte = self.NOTEBOOK.read_text(encoding="utf-8")
+        inicio = fonte.index("# DBTITLE 1,VaR por reprecificação completa")
+        return fonte[inicio:fonte.index("# COMMAND ----------", inicio)]
+
+    def test_falha_na_reprecificacao_nao_derruba_o_risk_com_o_padrao(self):
+        from unittest import mock
+
+        import pandas as pd
+
+        from ibov_barrier.pricing import BarrierContract, MarketData
+        from ibov_barrier.risk import RiskResult
+
+        risco = RiskResult(price=1.0, delta=0.9, gamma=1e-6, vega_1pct=1.0, theta_1day=-1.0, rho_1pct=1.0, dv01=0.1,
+                           rate_convexity_1bp=0.0, var=10.0, expected_shortfall=12.0, pnl_mean=0.0, pnl_std=4.0,
+                           horizon_days=1, confidence_level=0.99, scenarios=100, seed=42, methodology="delta-gamma")
+        base = dict(market=MarketData(spot=100.0, rate=0.1, dividend_yield=0.0, volatility=0.2),
+                    contract=BarrierContract(strike=100.0, barrier=80.0, maturity=0.5), risk_result=risco,
+                    simulation={"paths": 100, "steps": 5, "seed": 42, "monitoring": "brownian_bridge"},
+                    RISK_HORIZON_DAYS=1, RISK_CONFIDENCE_LEVEL=0.99, RISK_SCENARIOS=100, RISK_SEED=42,
+                    RISK_ANNUAL_DRIFT=0.0, ATIVO="ibov", pd=pd, display=lambda *a, **k: None)
+        with mock.patch("ibov_barrier.risco.var_contrato_referencia", side_effect=RuntimeError("grade sem pontos")):
+            padrao = dict(base, METODO_VAR="delta_gamma")
+            exec(compile(self._celula(), "03_celula", "exec"), padrao)
+            self.assertEqual(padrao["var_comparacao"], {"erro": "RuntimeError: grade sem pontos"})
+            self.assertIs(padrao["risk_result"], risco)  # o VaR de sempre segue
+            with self.assertRaises(RuntimeError):
+                exec(compile(self._celula(), "03_celula", "exec"), dict(base, METODO_VAR="reprecificacao"))
+
+    def test_celula_com_reprecificacao_troca_o_var_de_metrics(self):
+        import pandas as pd
+
+        from ibov_barrier.pricing import BarrierContract, MarketData
+        from ibov_barrier.risk import calculate_risk_metrics
+
+        market = MarketData(spot=100.0, rate=0.1, dividend_yield=0.0, volatility=0.2)
+        contract = BarrierContract(strike=100.0, barrier=80.0, maturity=0.5)
+        simulation = {"paths": 2_000, "steps": 20, "seed": 42, "monitoring": "brownian_bridge"}
+        risco = calculate_risk_metrics(market, contract, config=RiskConfig(scenarios=5_000), **simulation)
+        espaco = dict(market=market, contract=contract, risk_result=risco, simulation=simulation, RISK_HORIZON_DAYS=1,
+                      RISK_CONFIDENCE_LEVEL=0.99, RISK_SCENARIOS=5_000, RISK_SEED=42, RISK_ANNUAL_DRIFT=0.0,
+                      ATIVO="ibov", METODO_VAR="reprecificacao", pd=pd, display=lambda *a, **k: None)
+        exec(compile(self._celula(), "03_celula", "exec"), espaco)
+        self.assertEqual(espaco["risk_result"].var, espaco["var_cheio"].var)
+        self.assertTrue(espaco["risk_result"].methodology.startswith("reprecificação completa: "))
+        self.assertEqual(espaco["var_comparacao"]["delta_gamma"]["var"], risco.var)
+
     def test_widget_e_campos_aditivos(self):
         fonte = self.NOTEBOOK.read_text(encoding="utf-8")
         self.assertIn('dbutils.widgets.dropdown("metodo_var", "delta_gamma", ["delta_gamma", "reprecificacao"]',

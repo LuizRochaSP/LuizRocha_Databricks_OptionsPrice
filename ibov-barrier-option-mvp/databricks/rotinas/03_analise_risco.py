@@ -216,28 +216,36 @@ from dataclasses import replace
 
 from ibov_barrier.risco import var_contrato_referencia
 
-var_comparacao, var_cheio, var_taylor = var_contrato_referencia(
-    market, contract, delta=risk_result.delta, gamma=risk_result.gamma,
-    paths=int(simulation["paths"]), steps=int(simulation["steps"]), seed=int(simulation["seed"]),
-    monitoring=str(simulation["monitoring"]), horizon_days=RISK_HORIZON_DAYS,
-    confidence_level=RISK_CONFIDENCE_LEVEL, scenarios=RISK_SCENARIOS, risk_seed=RISK_SEED,
-    annual_drift=RISK_ANNUAL_DRIFT, ativo=ATIVO.upper(),
-)
-# Os cenários são os mesmos: o delta-gamma daqui tem de repetir o VaR de sempre.
-if abs(var_taylor.var - risk_result.var) > 1e-9 * max(1.0, abs(risk_result.var)):
-    raise AssertionError(f"Delta-gamma da comparação ({var_taylor.var}) difere do VaR do 03 ({risk_result.var}).")
-if var_cheio.es + 1e-12 < var_cheio.var:
-    raise AssertionError("Expected Shortfall da reprecificação inferior ao VaR.")
-display(pd.DataFrame([var_comparacao["delta_gamma"], var_comparacao["reprecificacao"]]))
-print(f"✓ {var_comparacao['cenarios']}")
-print(f"✓ VaR por reprecificação: {var_cheio.var:,.2f} | delta-gamma: {var_taylor.var:,.2f} | diferença "
-      f"{var_comparacao['diferenca_var']:+,.2f}")
-
-if METODO_VAR == "reprecificacao":
-    risk_result = replace(risk_result, var=var_cheio.var, expected_shortfall=var_cheio.es,
-                          pnl_mean=var_cheio.pnl_medio, pnl_std=var_cheio.pnl_desvio,
-                          methodology=f"reprecificação completa: {var_cheio.avaliacao}")
-    print("✓ metrics usa a reprecificação completa (metodo_var=reprecificacao).")
+# Com metodo_var=delta_gamma (padrão), uma falha aqui não derruba o RISK do dia: o erro vai para var_comparacao e o
+# VaR de sempre segue. Com metodo_var=reprecificacao, a falha para o notebook (o VaR escolhido não existe).
+try:
+    var_comparacao, var_cheio, var_taylor = var_contrato_referencia(
+        market, contract, delta=risk_result.delta, gamma=risk_result.gamma,
+        paths=int(simulation["paths"]), steps=int(simulation["steps"]), seed=int(simulation["seed"]),
+        monitoring=str(simulation["monitoring"]), horizon_days=RISK_HORIZON_DAYS,
+        confidence_level=RISK_CONFIDENCE_LEVEL, scenarios=RISK_SCENARIOS, risk_seed=RISK_SEED,
+        annual_drift=RISK_ANNUAL_DRIFT, ativo=ATIVO.upper(),
+    )
+    # Os cenários são os mesmos: o delta-gamma daqui tem de repetir o VaR de sempre.
+    if abs(var_taylor.var - risk_result.var) > 1e-9 * max(1.0, abs(risk_result.var)):
+        raise AssertionError(f"Delta-gamma da comparação ({var_taylor.var}) difere do VaR do 03 ({risk_result.var}).")
+    if var_cheio.es + 1e-12 < var_cheio.var:
+        raise AssertionError("Expected Shortfall da reprecificação inferior ao VaR.")
+except Exception as exc:
+    if METODO_VAR == "reprecificacao":
+        raise
+    var_comparacao = {"erro": f"{type(exc).__name__}: {exc}"}
+    print(f"⚠ Reprecificação não calculada ({var_comparacao['erro']}); o RISK segue com o delta-gamma.")
+else:
+    display(pd.DataFrame([var_comparacao["delta_gamma"], var_comparacao["reprecificacao"]]))
+    print(f"✓ {var_comparacao['cenarios']}")
+    print(f"✓ VaR por reprecificação: {var_cheio.var:,.2f} | delta-gamma: {var_taylor.var:,.2f} | diferença "
+          f"{var_comparacao['diferenca_var']:+,.2f}")
+    if METODO_VAR == "reprecificacao":
+        risk_result = replace(risk_result, var=var_cheio.var, expected_shortfall=var_cheio.es,
+                              pnl_mean=var_cheio.pnl_medio, pnl_std=var_cheio.pnl_desvio,
+                              methodology=f"reprecificação completa: {var_cheio.avaliacao}")
+        print("✓ metrics usa a reprecificação completa (metodo_var=reprecificacao).")
 
 # COMMAND ----------
 

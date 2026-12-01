@@ -684,7 +684,12 @@ decomposição foi conferida.
   - `diario(h, mercado)` fica com uma rodada aprovada por pregão, a mais nova (a esteira e o job das 08h repetem o
     pregão).
   - Um arquivo ilegível vai para `erros`, sem derrubar a leitura.
-  - Falta rodar na pasta real do Databricks.
+  - **Na pasta real (Genie, 01/12):** nenhum erro de leitura.
+    - Ibovespa: 119 execuções, 98 aprovadas, **80 pregões** de 03/08 a 30/11/2026.
+    - S&P 500: 7 execuções, 6 aprovadas, 4 pregões (23/11 a 30/11).
+    - Quanto: 7 execuções, 5 pregões (20/11 a 30/11).
+    - As 21 reprovadas do Ibovespa: sem validação, RESULTS no schema 1, ou data de mercado divergente.
+    - Para o B2: o Ibovespa já tem série para calibrar; o S&P 500 e o câmbio usam o histórico do notebook 09.
 
 **B1. VaR e ES por reprecificação completa**
 - `risco/cenarios.py` gera os cenários dos fatores.
@@ -723,6 +728,21 @@ decomposição foi conferida.
   - delta-gamma do 03, com o gamma de MC: 5.895 (+12%).
 
   O VaR publicado hoje fica uns 12% acima do correto. A reprecificação corrige; o gamma de MC do 03 entra no B3.
+- **Na pasta real (Genie, 01/12, pregão de 30/11, 200 mil caminhos e 252 passos):** VaR de 99% em 1 dia da call
+  down-and-out de referência.
+
+  | | Ibovespa | S&P 500 |
+  | :--- | ---: | ---: |
+  | exato (analítico) | 5.258,51 | 162,46 |
+  | reprecificação (B1) | 5.258,64 (+0,003%) | 162,11 (−0,22%) |
+  | delta-gamma com o gamma de 1% (B3) | 5.295,91 (+0,71%) | 162,89 (+0,26%) |
+  | delta-gamma publicado (gamma de 0,1%) | 5.855,12 (+11,3%) | 171,27 (+5,4%) |
+  | gamma: publicado / 1% / analítico | −3,06e-5 / +2,92e-6 / +4,22e-6 | −8,45e-5 / +2,39e-4 / +2,30e-4 |
+
+  - O delta-gamma recalculado nos cenários do B1 repetiu o publicado nos dois ativos: a comparação é cenário a cenário.
+  - A reprecificação leva uns 60 segundos por ativo no 03.
+  - No 03, uma falha na reprecificação não derruba o RISK com o padrão `delta_gamma`: o erro vai para
+    `var_comparacao`. Com `reprecificacao`, o notebook para.
 
 **B2. Fatores de risco**
 
@@ -930,7 +950,7 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
-| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (B0, B1 e B3 implementados em 01/12; falta a comparação na pasta real) |
+| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (passou em 01/12, na pasta real; falta o merge) |
 | M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
 | M7 | Hedge e simulação do hedge (D) | M2 e M4 | testes de replicação verdes |
