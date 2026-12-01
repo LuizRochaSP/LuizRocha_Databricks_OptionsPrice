@@ -13,3 +13,7 @@ env:
   # Job do S&P 500: 07 -> 11 -> 03 (ativo=spx), e o 09 depois do 07. Mesma exigência de CAN_MANAGE_RUN.
   - name: PIPELINE_JOB_NAME_SPX
     value: "opcoes-pipeline-spx"
+  # Pasta data do Git folder de produção (SPRD do notebook 00, só leitura): curva DI longa do COE de S&P 500 em
+  # reais. O service principal do app precisa de leitura nela; sem ela a página de COE só oferece o Ibovespa.
+  - name: DADOS_BASE_PATH
+    value: "/Workspace/Users/luiz.henrique.felipe.rocha@gmail.com/LuizRocha_Databricks_OptionsPrice/ibov-barrier-option-mvp/data"

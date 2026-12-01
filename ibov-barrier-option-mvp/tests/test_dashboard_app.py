@@ -1,8 +1,10 @@
 """O app inteiro (dashboard/app.py) no AppTest, com uma pasta de resultados sintética no lugar do Workspace.
 
 Cobre a troca de instrumento com um clique em cada sentido (no Streamlit 1.38 do Databricks Apps o combo
-perdia o clique) e a página do S&P 500 com precificação, validação e risco.
+perdia o clique), a página do S&P 500 com precificação, validação e risco, e a página de Estruturação de COE
+(A7) lendo a rodada aprovada do IBOV pelo SDK falso.
 """
+import hashlib
 import importlib.util
 import json
 import math
@@ -20,6 +22,7 @@ import pandas as pd
 
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 HAS_ST = all(importlib.util.find_spec(m) is not None for m in ("streamlit", "plotly", "scipy"))
+HAS_COE = HAS_ST and all(importlib.util.find_spec(m) is not None for m in ("exchange_calendars", "lxml"))
 BASE = "/Workspace/Users/teste/ibov-barrier-results"
 
 
@@ -86,7 +89,12 @@ class AppTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         pasta = Path(cls.tmp.name)
         _ibov_bundle(pasta / "RESULTS_superficieVol_20261124_132739.csv")
-        (pasta / "VALIDATION_superficieVol_20261124_132739.json").write_text("{}", encoding="utf-8")
+        # validação aprovada de verdade (SHA-256 do RESULTS): a página de COE carrega o mercado do IBOV
+        (pasta / "VALIDATION_superficieVol_20261124_132739.json").write_text(json.dumps({
+            "schema_version": 1, "decision": "APROVADO", "approved_for_risk": True, "fail_count": 0, "warn_count": 0,
+            "results_file": "RESULTS_superficieVol_20261124_132739.csv", "market_date": "2026-11-19",
+            "results_sha256": hashlib.sha256((pasta / "RESULTS_superficieVol_20261124_132739.csv").read_bytes())
+            .hexdigest(), "warnings": []}), encoding="utf-8")
         _risk(pasta / "RISK_superficieVol_20261124_132739.json", 22639.4)
         _spx_bundle(pasta / "RESULTS_spx_superficie_20261124_101500.csv")
         (pasta / "VALIDATION_spx_superficie_20261124_101500.json").write_text(json.dumps(
@@ -159,6 +167,23 @@ class AppTests(unittest.TestCase):
         self.assertIn("+60,9 bps", legendas)
         self.assertEqual(at.sidebar.selectbox(key="spx_file").options, ["24/11/2026 10:15:00 · completo"])  # item 2
         self.assertFalse(at.error)
+
+    @unittest.skipUnless(HAS_COE, "exchange_calendars ou lxml ausente")
+    def test_pagina_de_coe_pelo_combo(self):
+        at = self.app()
+        at.sidebar.selectbox(key="instrumento").select("coe").run()
+        self.assertFalse(at.exception)
+        self.assertIn("Estruturação de COE", [h.value for h in at.header])
+        self.assertIn("Rodada aprovada: VALIDATION_superficieVol_20261124_132739.json", at.caption[0].value)
+        self.assertIn("Participação de", at.success[0].value)
+        self.assertEqual(len(at.get("plotly_chart")), 2)
+        # o S&P 500 desta pasta não tem validação aprovada nem SPRD: a página avisa, sem exceção
+        at.radio(key="coe_ativo").set_value("spx").run()
+        self.assertFalse(at.exception)
+        self.assertIn("Mercado do S&P 500 em reais (Quanto) indisponível", at.error[0].value)
+        at.sidebar.selectbox(key="instrumento").select("option_barrier").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.tabs[1].label, "Superfície e Volatilidade")
 
     def test_ibov_rotulo_e_historico(self):
         at = self.app()

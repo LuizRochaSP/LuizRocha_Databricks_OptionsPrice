@@ -174,7 +174,8 @@ O app se chama `dashboard-renda-fixa` por razões históricas, mas é o app de *
 Databricks Apps e lê os arquivos da pasta de resultados pelo SDK do Databricks.
 
 - **Barra lateral:**
-  - o combo de instrumento (Ibovespa ou S&P 500), que também fica na URL (`?ativo=ibov` ou `?ativo=spx`);
+  - o combo de instrumento (Ibovespa, S&P 500 ou Estruturação de COE), que também fica na URL (`?ativo=ibov`,
+    `?ativo=spx` ou `?ativo=coe`);
   - a lista de execuções, cada uma marcada como completa, sem risco ou não validada. O app abre na completa mais
     recente;
   - o botão do pipeline de cada ativo, com o andamento em horário de Brasília.
@@ -187,6 +188,10 @@ Databricks Apps e lê os arquivos da pasta de resultados pelo SDK do Databricks.
   - com "Usar dados de mercado do dia", o Desk lê spot, r(T), q(T) e a vol no strike da última execução, com as
     mesmas regras do pipeline;
   - no S&P 500, também em R$ (Quanto).
+- **Estruturação de COE** (branch `feature/coe-pricing-risco`, etapa A7 do plano de COE): o notebook 12 numa
+  página, sobre a última rodada aprovada do Ibovespa ou do S&P 500 em reais. Termsheet, custos e margem por ano de
+  prazo, solver, cascata do preço de emissão, payoff, vols, gregas, cobertura da superfície, avisos e o relatório e
+  o JSON para baixar.
 - **Números:** no padrão brasileiro (ponto no milhar, vírgula no decimal).
 
 Detalhes em [`dashboard/README.md`](dashboard/README.md).
@@ -295,6 +300,10 @@ Em 30/11/2026, com os marcos M1 e M2 do COE no `main`, vieram mais 211 testes: 5
 `test_coe_titulo.py`, 31 em `test_coe_estrutura.py`, 23 em `test_coe_solver.py`, 32 em `test_produtos_rodada.py`,
 20 em `test_produtos_spx.py` e 20 em `test_coe_estruturacao.py`. O total vai a 520 (1 pulado).
 
+Na branch `feature/coe-pricing-risco`, a página de Estruturação de COE (A7, marco M3) trouxe mais 18: 7 em
+`test_produtos_pasta.py`, 10 em `test_dashboard_coe.py` e 1 em `test_dashboard_app.py`. O total vai a 538, e os testes
+do dashboard também passam no AppTest do Streamlit 1.38, o do Databricks Apps.
+
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
 | `test_produtos.py` | 57 | interface de produtos do COE: adaptadores no mesmo número dos pricers, cenários vetoriais, carteira, Quanto e gregas por diferenças finitas |
@@ -303,6 +312,7 @@ Em 30/11/2026, com os marcos M1 e M2 do COE no `main`, vieram mais 211 testes: 5
 | `test_coe_solver.py` | 23 | solver da margem alvo: ida e volta em cada parâmetro livre, conta fechada da participação e da proteção, monotonicidade, casos inviável e de folga |
 | `test_produtos_rodada.py` | 32 | rodada aprovada (validação, SHA-256, backfill, falhas de integridade), estado de mercado do IBOV, vol por vencimento em ACT/365, limpeza dos pontos (fora do dinheiro, call que sobe com o strike), cobertura e as regressões do cap do A6 (24/11 e 27/11) |
 | `test_produtos_spx.py` | 20 | S&P 500 em reais: calendário da B3 estendido, curva DI longa do SPRD (igual à da `di_curve` no primeiro ano), forward/r/q do SPX, os dois relógios (DU/252 e ACT/365), COE Quanto contra a fórmula fechada e contra Monte Carlo na medida do dólar, estruturação e rodadas em disco |
+| `test_produtos_pasta.py` | 7 | a pasta do pipeline como protocolo: a rodada aprovada, o Quanto e a curva DI saem iguais da pasta local e de uma pasta em memória (o Workspace lido pelo SDK, no app), com as mesmas exigências de integridade |
 | `test_coe_estruturacao.py` | 20 | estruturação do notebook 12: decomposição, custos e margem alvo por ano de prazo, solver, gregas por perna, vols, cobertura e limpeza, avisos, relatório, JSON e estrutura do notebook (IBOV e S&P 500 em reais) |
 | `test_pricing.py` | 40 | motor Monte Carlo, validação das entradas, reprodutibilidade, gregas |
 | `test_markets_spx.py` | 30 | adaptador do S&P 500: normalização da ThetaData, prazos AM/PM, núcleo de vol idêntico ao do notebook 01, paridade, limpeza com problemas injetados |
@@ -325,7 +335,8 @@ Em 30/11/2026, com os marcos M1 e M2 do COE no `main`, vieram mais 211 testes: 5
 | `test_markets_ibov.py` | 6 | adaptador IBOV contra as próprias células do notebook 01 |
 | `test_credentials.py` | 6 | chave da ThetaData: ordem das fontes, nunca exposta em log |
 | `test_b3_arquivos.py` | 5 | ZIP da B3 truncado não passa por "já baixado" |
-| `test_dashboard_app.py` | 3 | o app inteiro no AppTest do Streamlit, com uma pasta de resultados sintética |
+| `test_dashboard_app.py` | 4 | o app inteiro no AppTest do Streamlit, com uma pasta de resultados sintética, inclusive a página de Estruturação de COE pelo combo |
+| `test_dashboard_coe.py` | 10 | página de Estruturação de COE: cópia do motor igual à do `src`, leitura pelo SDK (cliente falso), SPRD mais recente, e a página no AppTest com o solver igual ao do motor nos dois ativos |
 | `test_analytical.py` | 2 | Reiner-Rubinstein |
 | `test_barrier_types.py` | 1 | paridade e tipos de barreira |
 
@@ -440,7 +451,7 @@ Ele não importa nada deste pacote. O app de opções e o de renda fixa continua
 | :--- | :--- |
 | [`INVENTARIO_MODELOS.md`](INVENTARIO_MODELOS.md) | todos os produtos, convenções e benchmarks |
 | [`ARQUITETURA_MULTIATIVOS.md`](ARQUITETURA_MULTIATIVOS.md) | contrato entre mercados, regras do S&P 500, limpeza, Quanto e vol local |
-| [`dashboard/README.md`](dashboard/README.md) | abas, Structuring Desk, pipeline pelo app e deploy |
+| [`dashboard/README.md`](dashboard/README.md) | abas, Structuring Desk, Estruturação de COE, pipeline pelo app e deploy |
 | [`WORKING_PAPER.md`](WORKING_PAPER.md) | texto acadêmico do projeto (versão de 18/11/2026) |
 | [`PLANO_COE_PRICING_RISCO.md`](PLANO_COE_PRICING_RISCO.md) | plano da ferramenta de precificação, estruturação e risco de COE, na visão do estruturador (marcos M1 e M2 no `main` em 30/11/2026; o resto segue na branch `feature/coe-pricing-risco`) |
 | `databricks/cadernos/` | equações de barreiras, curvas e risco |

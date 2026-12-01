@@ -48,13 +48,16 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
-from pathlib import Path
+from io import BytesIO
+from pathlib import Path, PurePath
+from typing import BinaryIO
 
 import numpy as np
 import pandas as pd
 
 from ibov_barrier.produtos.mercado import DU_ANO, CurvaDI, EstadoMercado, MercadoAtivo, MercadoCambio
-from ibov_barrier.produtos.rodada import MIN_PONTOS_VENCIMENTO, Rodada, SuperficieVol, tempo_act365_b3
+from ibov_barrier.produtos.rodada import (MIN_PONTOS_VENCIMENTO, Pasta, Rodada, SuperficieVol, como_pasta,
+                                          tempo_act365_b3)
 
 ATIVO_SPX = "SPX"
 PAR_QUANTO = "USDBRL"
@@ -108,9 +111,19 @@ def primeira_sessao_do_mes(ano: int, mes: int) -> date:
 
 # ------------------------------------------------------------------------------------------- curva DI
 
-def di1_do_sprd(sprd_zip: Path | str, data: date) -> pd.DataFrame:
+def _nome_do_arquivo(fonte) -> str:
+    """Nome para as mensagens: o do caminho, ou o atributo `name` de um arquivo em memória."""
+    if isinstance(fonte, (str, PurePath)):
+        return PurePath(fonte).name
+    return str(getattr(fonte, "name", None) or "SPRD em memória")
+
+
+def di1_do_sprd(sprd_zip: Path | str | BinaryIO, data: date) -> pd.DataFrame:
     """Os contratos DI1 do SPRD: ticker, vencimento (primeiro dia útil do mês), DU desde `data` e a taxa efetiva
-    (AdjstdQtTax / 100). Todos os vencimentos, sem o corte de um ano do leitor da `di_curve`."""
+    (AdjstdQtTax / 100). Todos os vencimentos, sem o corte de um ano do leitor da `di_curve`.
+
+    `sprd_zip`: o caminho do zip ou o zip em memória (o app baixa o arquivo pelo SDK).
+    """
     from zipfile import ZipFile
 
     from lxml import etree
@@ -119,7 +132,7 @@ def di1_do_sprd(sprd_zip: Path | str, data: date) -> pd.DataFrame:
     with ZipFile(sprd_zip) as arquivo:
         membros = [m for m in arquivo.infolist() if m.filename.lower().endswith(".xml")]
         if not membros:
-            raise ValueError(f"{Path(sprd_zip).name} sem XML")
+            raise ValueError(f"{_nome_do_arquivo(sprd_zip)} sem XML")
         with arquivo.open(max(membros, key=lambda m: m.date_time)) as f:
             for _, el in etree.iterparse(f, events=("end",), tag="{*}PricRpt", huge_tree=True):
                 ticker = el.findtext("{*}SctyId/{*}TckrSymb", default="").strip()
@@ -147,13 +160,13 @@ def di1_do_sprd(sprd_zip: Path | str, data: date) -> pd.DataFrame:
     return di[["ticker", "vencimento", "du", "taxa"]]
 
 
-def curva_di_longa(sprd_zip: Path | str, data: date) -> CurvaDI:
+def curva_di_longa(sprd_zip: Path | str | BinaryIO, data: date) -> CurvaDI:
     """A curva DI pré inteira do SPRD (flat forward em log-DF, como a do 01), com os DU do calendário estendido."""
     from ibov_barrier.di_curve.curve import DiscountCurve
 
     di = di1_do_sprd(sprd_zip, data)
     if len(di) < 2:
-        raise ValueError(f"{Path(sprd_zip).name}: menos de 2 contratos DI1 com taxa")
+        raise ValueError(f"{_nome_do_arquivo(sprd_zip)}: menos de 2 contratos DI1 com taxa")
     return CurvaDI(DiscountCurve.from_di1(di["du"].to_numpy(dtype=float), di["taxa"].to_numpy(dtype=float)))
 
 
@@ -283,7 +296,7 @@ class VolNoPrazoDU:
 class InsumosQuanto:
     """Câmbio, vol do câmbio e correlação SPX x câmbio de um `RESULTS_quanto_*` do notebook 09."""
 
-    arquivo: Path
+    arquivo: PurePath
     sha256: str
     data_mercado: date
     cambio: float          # BRL por USD (PTAX)
@@ -302,36 +315,40 @@ class InsumosQuanto:
 _RESULTS_QUANTO = re.compile(r"^RESULTS_quanto_(\d{8})_(\d{6})\.csv$")
 
 
-def insumos_quanto(pasta: Path | str, data_mercado: date, *, arquivo: str | None = None) -> InsumosQuanto:
-    """O `RESULTS_quanto_*` mais recente da `pasta` com a data de mercado `data_mercado` (ou o `arquivo` dado)."""
+def insumos_quanto(pasta: Pasta | Path | str, data_mercado: date, *, arquivo: str | None = None) -> InsumosQuanto:
+    """O `RESULTS_quanto_*` mais recente da `pasta` com a data de mercado `data_mercado` (ou o `arquivo` dado).
+
+    `pasta`: caminho local ou um objeto `Pasta` (o Workspace lido pelo SDK, no app).
+    """
     from ibov_barrier.results_bundle import read_bundle
 
-    pasta = Path(pasta)
+    fonte = como_pasta(pasta)
     if arquivo:
-        candidatos = [pasta / arquivo]
+        candidatos = [arquivo]
     else:
-        datados = [(m.group(1) + m.group(2), p) for p in pasta.glob("RESULTS_quanto_*.csv")
-                   if (m := _RESULTS_QUANTO.match(p.name))]
-        candidatos = [p for _, p in sorted(datados, reverse=True)]
+        datados = [(m.group(1) + m.group(2), nome) for nome in fonte.nomes() if (m := _RESULTS_QUANTO.match(nome))]
+        candidatos = [nome for _, nome in sorted(datados, reverse=True)]
     vistos = []
-    for caminho in candidatos:
-        if not caminho.is_file():
-            raise RuntimeError(f"RESULTS do Quanto não encontrado: {caminho}")
-        meta = read_bundle(caminho)["metadata"]
+    for nome in candidatos:
+        try:
+            dados = fonte.ler(nome)
+        except FileNotFoundError:
+            raise RuntimeError(f"RESULTS do Quanto não encontrado: {fonte.caminho(nome)}") from None
+        meta = read_bundle(BytesIO(dados))["metadata"]
         data = str(meta.get("market_date"))[:10]
         if data != data_mercado.isoformat():
-            vistos.append(f"{caminho.name} ({data})")
+            vistos.append(f"{nome} ({data})")
             if arquivo:
-                raise RuntimeError(f"{caminho.name} é de {data}, e o SPX é de {data_mercado}")
+                raise RuntimeError(f"{nome} é de {data}, e o SPX é de {data_mercado}")
             continue
-        valores = {nome: meta.get(nome) for nome in ("X0", "vol_fx", "rho")}
+        valores = {chave: meta.get(chave) for chave in ("X0", "vol_fx", "rho")}
         if any(v is None or not np.isfinite(float(v)) for v in valores.values()):
-            raise RuntimeError(f"{caminho.name} sem câmbio, vol do câmbio ou correlação: {valores}")
-        return InsumosQuanto(arquivo=caminho, sha256=hashlib.sha256(caminho.read_bytes()).hexdigest(),
+            raise RuntimeError(f"{nome} sem câmbio, vol do câmbio ou correlação: {valores}")
+        return InsumosQuanto(arquivo=fonte.caminho(nome), sha256=hashlib.sha256(dados).hexdigest(),
                              data_mercado=data_mercado, cambio=float(meta["X0"]), vol_cambio=float(meta["vol_fx"]),
                              correlacao=float(meta["rho"]), janela=str(meta.get("janela_rho", "")),
                              fonte_cambio=meta.get("ptax_source"))
-    raise RuntimeError(f"Nenhum RESULTS_quanto_*.csv de {data_mercado} em {pasta} (rode o notebook 09). "
+    raise RuntimeError(f"Nenhum RESULTS_quanto_*.csv de {data_mercado} em {fonte.caminho('')} (rode o notebook 09). "
                        f"Vistos: {', '.join(vistos[:5]) or 'nenhum'}")
 
 

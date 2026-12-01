@@ -627,10 +627,26 @@ Proposta original:
 - **Conferência:** a margem implícita deve ter a mesma ordem de grandeza da de COEs parecidos, segundo os DIEs
   públicos (Documento de Informações Essenciais).
 
-**A7. Página "Estruturação de COE" no dashboard (mínima)**
+**A7. Página "Estruturação de COE" no dashboard (mínima)** (implementada em 30/11/2026, ainda sem deploy)
 - Formulário do termsheet.
 - Decomposição em cascata: 100% = título + opções + custos + reservas + margem.
 - Solver na tela.
+
+Implementação de 30/11 (`dashboard/coe_tela.py`, item "Estruturação de COE" no combo de instrumentos):
+- **Mercado igual ao do notebook 12.** A última rodada aprovada do Ibovespa ou do S&P 500 em reais, com as mesmas
+  exigências. Para o app ler o Workspace pelo SDK, a pasta virou um protocolo no motor (`Pasta`: `nomes`, `ler`,
+  `caminho`; `PastaLocal` para os notebooks). `ultima_rodada_aprovada` e `insumos_quanto` aceitam os dois, e o SPRD
+  pode vir em memória. Os notebooks não mudam.
+- **Cópia do motor no app:** `produtos/`, `coe/`, `di_curve/` e `results_bundle.py` em `dashboard/ibov_barrier/`,
+  com um teste que exige a cópia igual à do `src`. O app ganhou `exchange-calendars==4.13.2` e `lxml` no
+  `requirements.txt`, e `DADOS_BASE_PATH` (a pasta `data` da produção, para o SPRD) no `app.yaml`.
+- **Tela:** termsheet, custos e margem por ano de prazo (padrões do notebook 12), spread, preço de emissão e
+  solver num formulário; margem na emissão e ao ano, cascata, payoff, tabela digitado x resolvido, vols com a regra,
+  Quanto, gregas por perna, cobertura, avisos, e o relatório e o JSON do notebook 12 para baixar.
+- **Testes:** 18 novos (538 no total). No AppTest, o solver da tela dá o mesmo número que o `estruturar` do motor
+  nos dois ativos. Os 55 testes do dashboard passam também no Streamlit 1.38, o do Databricks Apps.
+- **Falta:** o deploy. O app de produção sai do `main`, e a pasta `data` precisa dar leitura ao service principal
+  do app.
 
 **Pronto quando:** o primeiro caso roda de ponta a ponta no notebook e no app, os testes estão verdes e a
 decomposição foi conferida.
@@ -853,7 +869,7 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | :--- | :--- | :--- | :--- |
 | M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
-| M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro |
+| M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (passou em 30/11; falta o deploy) |
 | M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada |
 | M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
