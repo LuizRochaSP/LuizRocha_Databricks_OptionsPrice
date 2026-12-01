@@ -51,6 +51,8 @@ Mudanças só em documentação (`*.md`) não exigem deploy.
    novo gera outra URL.
 3. **Source:** a pasta `ibov-barrier-option-mvp/dashboard` do Git folder de produção, no `main`.
 4. Dê CAN_MANAGE_RUN ao service principal do app nos jobs `opcoes-pipeline-ibov` e `opcoes-pipeline-spx`.
+5. Dê leitura ao service principal do app na pasta de resultados (`RESULTS_BASE_PATH`) e `CAN_READ` no Git folder
+   de produção, onde fica a pasta `data` (`DADOS_BASE_PATH`). A permissão de um Git folder vale para ele inteiro.
 
 O Databricks Apps lê o `app.yaml`, instala as dependências do `requirements.txt`, roda o `app.py` e gera uma URL
 HTTPS. O app pode parar depois de um tempo sem uso, e basta dar Start para ele voltar.
@@ -117,8 +119,9 @@ O notebook 12 numa página (etapa A7 do plano de COE). O motor é o mesmo: `prod
 
 A env var `RESULTS_BASE_PATH` aponta para a pasta dos CSVs no Workspace. Já configurada em `app.yaml`.
 `DADOS_BASE_PATH` aponta para a pasta `data` do Git folder de produção, de onde a página de COE lê o SPRD (só
-leitura). O service principal do app precisa de leitura nessa pasta; sem ela, a página de COE avisa e só o
-Ibovespa funciona.
+leitura). O service principal do app precisa de leitura nessa pasta, e como a permissão de um Git folder vale
+para ele inteiro, ela é dada no Git folder de produção (`CAN_READ`, desde 01/12/2026). Sem ela, a página de COE
+avisa e só o Ibovespa funciona.
 
 Para apontar para outra pasta, edite o `app.yaml` e faça redeploy.
 
