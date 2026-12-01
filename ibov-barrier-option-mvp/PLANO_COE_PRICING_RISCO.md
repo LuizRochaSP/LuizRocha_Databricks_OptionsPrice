@@ -675,6 +675,16 @@ decomposição foi conferida.
 - Converte RESULTS, VALIDATION e RISK em tabelas pandas, com as chaves `run_id`, `market` e `market_date`.
 - Serve para calibrar os fatores do B2.
 - Não exige catálogo nem warehouse. Na fase F, as tabelas Delta só gravam o que ele já monta.
+- **Implementado em 01/12/2026** (`risco/tabelas.py`, 10 testes):
+  - `ler_historico(pasta)` lê a pasta de resultados pelo protocolo `Pasta` e devolve quatro tabelas, todas com
+    `run_id`, `mercado` ("ibov", "spx", "quanto") e `market_date`: `execucoes` (uma linha por RESULTS, com a
+    validação, o SHA-256 conferido, aprovada ou não e o motivo, e o RISK do 03), `superficie`, `curva` e `quanto`.
+  - As regras de aprovação são as do `ultima_rodada_aprovada`. O Quanto não tem validação própria e conta como
+    aprovado.
+  - `diario(h, mercado)` fica com uma rodada aprovada por pregão, a mais nova (a esteira e o job das 08h repetem o
+    pregão).
+  - Um arquivo ilegível vai para `erros`, sem derrubar a leitura.
+  - Falta rodar na pasta real do Databricks.
 
 **B1. VaR e ES por reprecificação completa**
 - `risco/cenarios.py` gera os cenários dos fatores.
