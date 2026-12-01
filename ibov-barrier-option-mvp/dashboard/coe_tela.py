@@ -407,8 +407,17 @@ def _resultado(m: MercadoCOE, est: Estruturacao):
                            f"dividendos {q['dividendos']:.3%} (ACT/365, T {q['t']:.4f})"))
     with st.expander("Gregas iniciais (sinal do investidor; o emissor está vendido)", expanded=False):
         st.dataframe(_tabela_gregas(est), use_container_width=True)
-        st.caption("Delta em R$ por ponto do ativo; vega em R$ por ponto de vol; DV01 e CS01 em R$ por +1 bp; theta "
-                   "em R$ por dia útil.")
+        st.caption(md("Delta em R$ por ponto do ativo; vega em R$ por ponto de vol; DV01 e CS01 em R$ por +1 bp; theta "
+                      "em R$ por dia útil. No Quanto: delta do câmbio em R$ por +1 R$/US$, vega do câmbio por ponto "
+                      "de vol e correlação por +0,01."))
+        if est.vega_vencimentos:
+            vegas = pd.DataFrame([{"DU": v["du"], "Vencimento": v.get("vencimento") or "—", "Vega (R$)": v["vega"]}
+                                  for v in est.vega_vencimentos])
+            st.markdown("**Vega por vencimento** (+1 ponto de vol só naquele vencimento da superfície)")
+            st.dataframe(_formatada(vegas, {"Vega (R$)": "{:,.2f}"}), use_container_width=True, hide_index=True)
+            paralela = est.gregas["COE"].vega.get(est.termsheet_final.ativo, 0.0)
+            st.caption(md(f"Soma {sum(v['vega'] for v in est.vega_vencimentos):,.2f} | vega paralela {paralela:,.2f}. "
+                          "Só os vencimentos que a regra da vol usa no prazo do COE têm vega."))
     with st.expander(f"Cobertura da superfície ({len(est.cobertura)} vencimentos)", expanded=False):
         if est.cobertura:
             cobertura = pd.DataFrame(est.cobertura)

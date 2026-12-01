@@ -361,6 +361,22 @@ class PricingTests(unittest.TestCase):
         # Reprodutível
         self.assertEqual(result1["delta"], result2["delta"])
 
+    def test_gamma_com_choque_de_1pct_fica_perto_do_analitico(self):
+        """Call down-and-out de referência do 03 (30/11/2026), longe da barreira. Com o choque antigo de 0,1% do spot,
+        o gamma de MC era ruído (-3,4e-5 com 200 mil caminhos); com 1%, fica positivo e na ordem do analítico."""
+        from ibov_barrier.analytical import price_down_and_out_call_analytical as analitico
+
+        market = MarketData(spot=178_348.24, rate=0.1281, dividend_yield=0.0052, volatility=0.2223)
+        contract = BarrierContract(strike=155_000.0, barrier=140_000.0, maturity=0.5)
+        g = greeks(market, contract, paths=100_000, steps=50, seed=42)
+        s, h = market.spot, 0.01 * market.spot
+        args = (155_000.0, 140_000.0, 0.5, 0.1281, 0.0052, 0.2223)
+        gamma = (analitico(s + h, *args) - 2 * analitico(s, *args) + analitico(s - h, *args)) / h**2
+        delta = (analitico(s + h, *args) - analitico(s - h, *args)) / (2 * h)
+        self.assertGreater(g["gamma"], 0.0)
+        self.assertLess(g["gamma"], 2.0 * gamma)
+        self.assertLess(abs(g["delta"] / delta - 1.0), 0.01)
+
     def test_greeks_do_not_assume_signs(self):
         """Não assumir genericamente sinais de Gamma ou Vega para barrier."""
         result_greeks = greeks(MARKET, CONTRACT, paths=50_000, steps=50, seed=42)

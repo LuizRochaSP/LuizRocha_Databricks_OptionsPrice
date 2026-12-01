@@ -307,6 +307,10 @@ do dashboard também passam no AppTest do Streamlit 1.38, o do Databricks Apps.
 No mesmo dia, as melhorias de tela da página de COE trouxeram mais 3: 1 em `test_coe_estruturacao.py` e 2 em
 `test_dashboard_coe.py`. O total vai a 541 (1 pulado).
 
+Na branch `feature/coe-pricing-risco`, a fase B (risco por reprecificação: B0, B1 e B3) trouxe mais 30: 10 em
+`test_risco_tabelas.py`, 14 em `test_risco_var.py`, 5 em `test_risco_gregas.py` e 1 em `test_pricing.py` (o gamma com
+choque de 1%). O total vai a 571.
+
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
 | `test_produtos.py` | 57 | interface de produtos do COE: adaptadores no mesmo número dos pricers, cenários vetoriais, carteira, Quanto e gregas por diferenças finitas |
@@ -317,7 +321,7 @@ No mesmo dia, as melhorias de tela da página de COE trouxeram mais 3: 1 em `tes
 | `test_produtos_spx.py` | 20 | S&P 500 em reais: calendário da B3 estendido, curva DI longa do SPRD (igual à da `di_curve` no primeiro ano), forward/r/q do SPX, os dois relógios (DU/252 e ACT/365), COE Quanto contra a fórmula fechada e contra Monte Carlo na medida do dólar, estruturação e rodadas em disco |
 | `test_produtos_pasta.py` | 7 | a pasta do pipeline como protocolo: a rodada aprovada, o Quanto e a curva DI saem iguais da pasta local e de uma pasta em memória (o Workspace lido pelo SDK, no app), com as mesmas exigências de integridade |
 | `test_coe_estruturacao.py` | 21 | estruturação do notebook 12: decomposição, custos e margem alvo por ano de prazo, solver, gregas por perna, vols, cobertura e limpeza, avisos, relatório, JSON e estrutura do notebook (IBOV e S&P 500 em reais) |
-| `test_pricing.py` | 40 | motor Monte Carlo, validação das entradas, reprodutibilidade, gregas |
+| `test_pricing.py` | 41 | motor Monte Carlo, validação das entradas, reprodutibilidade, gregas (gamma com choque de 1%, perto do analítico) |
 | `test_markets_spx.py` | 30 | adaptador do S&P 500: normalização da ThetaData, prazos AM/PM, núcleo de vol idêntico ao do notebook 01, paridade, limpeza com problemas injetados |
 | `test_extensions.py` | 23 | rebate, binários Down, estruturas Knock-In, Range Accrual, Double Touch |
 | `test_double_barriers.py` | 19 | família B: DKO, DKI e as 4 convenções KI/KO contra benchmarks analíticos |
@@ -335,6 +339,9 @@ No mesmo dia, as melhorias de tela da página de COE trouxeram mais 3: 1 em `tes
 | `test_spx_referencia.py` | 9 | contrato de referência do S&P 500, cadeia do dia em disco e validação do notebook 11 |
 | `test_rebate_accrual.py` | 8 | rebate nas funções Knock-Out originais e taxa de accrual |
 | `test_risk.py` | 7 | VaR, ES e métricas de risco |
+| `test_risco_tabelas.py` | 10 | leitor do histórico (B0): tabelas da pasta de resultados, regras de aprovação, uma rodada por pregão, erros sem derrubar a leitura |
+| `test_risco_var.py` | 14 | VaR por reprecificação (B1): mesmos cenários do delta-gamma, vanilla com resposta exata, grade PCHIP, toque da barreira pela ponte browniana, COE, contrato de referência do 03 |
+| `test_risco_gregas.py` | 5 | gregas do COE (B3): vega por vencimento, câmbio no Quanto, soma dos DV01 por vértice, relatório e JSON |
 | `test_markets_ibov.py` | 6 | adaptador IBOV contra as próprias células do notebook 01 |
 | `test_credentials.py` | 6 | chave da ThetaData: ordem das fontes, nunca exposta em log |
 | `test_b3_arquivos.py` | 5 | ZIP da B3 truncado não passa por "já baixado" |

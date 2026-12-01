@@ -214,13 +214,13 @@ class TestNotebook03(unittest.TestCase):
         self.assertEqual(taylor.es, risco.expected_shortfall)
         self.assertEqual(cheio.toques, 0)  # a barreira está 21% abaixo: um dia não chega lá
         # A resposta exata (Reiner-Rubinstein, monitoramento contínuo): a call down-and-out cresce com o spot, então
-        # VaR = V_0 − V(S_1%). A reprecificação fica a 1% dela. O delta-gamma, não: o gamma de Monte Carlo do 03
-        # (choque de 0,1% do spot) é ruído (+3,5e-5 aqui, −3,4e-5 com 200 mil caminhos; o analítico é +4,2e-6).
+        # VaR = V_0 − V(S_1%). A reprecificação fica a 1% dela. O delta-gamma também, desde o B3: o gamma do 03 usa
+        # um choque de 1% do spot. Com o choque antigo de 0,1%, o gamma era ruído e o delta-gamma ficava 12% acima.
         s_1pct = float(np.quantile(cenarios_spot("IBOV", market.spot, market.volatility, n=20_000).spots, 0.01))
         exato = (price_down_and_out_call_analytical(market.spot, 155_000.0, 140_000.0, 0.5, 0.1281, 0.0052, 0.2223)
                  - price_down_and_out_call_analytical(s_1pct, 155_000.0, 140_000.0, 0.5, 0.1281, 0.0052, 0.2223))
         self.assertLess(abs(cheio.var / exato - 1.0), 0.01)
-        self.assertGreater(abs(taylor.var / exato - 1.0), 0.05)
+        self.assertLess(abs(taylor.var / exato - 1.0), 0.03)
         self.assertEqual(set(bloco), {"cenarios", "delta_gamma", "reprecificacao", "diferenca_var",
                                       "diferenca_var_relativa"})
         self.assertEqual(bloco["reprecificacao"]["metodo"], "reprecificacao")

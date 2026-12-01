@@ -742,6 +742,20 @@ decomposição foi conferida.
   câmbio.
 - Saem por diferenças finitas sobre a interface.
 - **Teste:** a soma dos DV01 por vértice bate com o DV01 paralelo.
+- **Implementado em 01/12/2026** (6 testes novos):
+  - **Gamma do notebook 03 corrigido:** o `pricing.greeks` passou a usar um choque de 1% do spot no gamma (o delta
+    segue com 0,1%). Na call down-and-out de referência, com 200 mil caminhos, o gamma vai de −3,4e-5 para +4,8e-6
+    (analítico +4,2e-6), e o VaR delta-gamma fica a 1,5% do exato, contra 12% antes.
+  - **Vega por vencimento:** `SuperficieVol.com_choque_no_vencimento` desloca as vols de um vencimento só, e
+    `gregas.vega_por_vencimento` choca um por vez. Num produto europeu, só os vencimentos que a regra usa no prazo
+    têm vega. A soma fica perto da vega paralela (no fixture, −66,25 contra −65,59): a vol interpolada não é linear
+    nas vols dos vizinhos.
+  - **Câmbio:** as gregas ganharam `delta_cambio`, `vega_cambio` (por ponto de vol) e `correlacao` (por +0,01). No
+    Quanto com câmbio fixo, o delta do câmbio é zero; com ρ < 0, mais vol do câmbio sobe a call, e mais correlação a
+    derruba.
+  - **DV01 por vértice:** teste da soma contra o paralelo.
+  - **Saída:** o relatório e o JSON do notebook 12 trazem a vega por vencimento e as linhas do câmbio (JSON schema
+    6); a página de COE mostra a vega por vencimento nas gregas.
 
 **B4. Explicação diária do P&L**
 
@@ -916,7 +930,7 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
-| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada |
+| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (B0, B1 e B3 implementados em 01/12; falta a comparação na pasta real) |
 | M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
 | M7 | Hedge e simulação do hedge (D) | M2 e M4 | testes de replicação verdes |

@@ -247,7 +247,7 @@ class TestEstruturar(unittest.TestCase):
         self.assertAlmostEqual(dados["decomposicao_final"]["margem_pct"], 0.02, places=10)
         self.assertEqual(set(dados["gregas"]), {"COE", "Título", "Opções"})
         self.assertEqual(dados["market_date"], "2025-11-24")
-        self.assertEqual(dados["schema_version"], 5)
+        self.assertEqual(dados["schema_version"], 6)
         self.assertEqual(dados["superficie"]["prazo_por_cobertura_du"], 252)
         self.assertEqual(len(dados["superficie"]["vencimentos"]), 4)
         self.assertEqual(set(dados["mercado"]["vols"][0]), {"rotulo", "nivel", "fracao", "vol", "regra", "vol_pricer",
