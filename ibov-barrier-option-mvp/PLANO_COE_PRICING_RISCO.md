@@ -627,7 +627,7 @@ Proposta original:
 - **Conferência:** a margem implícita deve ter a mesma ordem de grandeza da de COEs parecidos, segundo os DIEs
   públicos (Documento de Informações Essenciais).
 
-**A7. Página "Estruturação de COE" no dashboard (mínima)** (implementada em 30/11/2026, ainda sem deploy)
+**A7. Página "Estruturação de COE" no dashboard (mínima)** (implementada em 30/11/2026, em produção desde 01/12/2026)
 - Formulário do termsheet.
 - Decomposição em cascata: 100% = título + opções + custos + reservas + margem.
 - Solver na tela.
@@ -645,8 +645,23 @@ Implementação de 30/11 (`dashboard/coe_tela.py`, item "Estruturação de COE" 
   Quanto, gregas por perna, cobertura, avisos, e o relatório e o JSON do notebook 12 para baixar.
 - **Testes:** 18 novos (538 no total). No AppTest, o solver da tela dá o mesmo número que o `estruturar` do motor
   nos dois ativos. Os 55 testes do dashboard passam também no Streamlit 1.38, o do Databricks Apps.
-- **Falta:** o deploy. O app de produção sai do `main`, e a pasta `data` precisa dar leitura ao service principal
-  do app.
+- **Deploy (01/12/2026):**
+  - App de teste `coe-preview`, publicado da pasta de teste em 30/11. Com os arquivos de 27/11, o código da página,
+    lendo as pastas pelo SDK como o app lê, deu os mesmos seis números do notebook 12 (diferença zero).
+  - No navegador, em 01/12, o Ibovespa abriu no mercado de 30/11 (71 DU, participação de 46,87% para 1,5% a.a.) e o
+    S&P 500 em reais no de 27/11 (384 DU, 152,14%), e o relatório baixou.
+  - Merge do M3 no `main` (`b6f47ef`) e Pull da pasta Git de produção.
+  - Leitura (`CAN_READ`) para o service principal do app de produção na pasta Git de produção, onde fica o SPRD. No
+    Databricks, a permissão de uma pasta Git vale para ela inteira.
+  - Deploy do `dashboard-renda-fixa` às 09h09. Na produção, os dois ativos abriram com os mesmos números, e o
+    relatório do S&P 500 em reais baixou igual. O `coe-preview` foi apagado, e as permissões dele saíram junto.
+- **Melhorias anotadas:**
+  - A cascata fica ilegível nos itens pequenos, porque o título ocupa mais de 80% da escala.
+  - O prazo padrão muda com a liquidez do dia. No Ibovespa, foi de 91 DU (27/11) para 71 DU (30/11), porque o
+    vencimento de 90 DU ficou com 1 ponto.
+  - No relatório, a cobertura repete "18 DU" e "21 DU": vencimentos americanos em dias sem pregão na B3 (24/12 e
+    31/12) ficam com o mesmo prazo do dia anterior. A linha deveria mostrar a data. E o vencimento de 384 DU
+    aparece como "depois do último vencimento" por menos de 1 dia.
 
 **Pronto quando:** o primeiro caso roda de ponta a ponta no notebook e no app, os testes estão verdes e a
 decomposição foi conferida.
@@ -869,7 +884,7 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | :--- | :--- | :--- | :--- |
 | M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
-| M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (passou em 30/11; falta o deploy) |
+| M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
 | M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada |
 | M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |

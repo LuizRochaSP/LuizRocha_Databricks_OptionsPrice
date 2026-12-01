@@ -188,7 +188,7 @@ Databricks Apps e lê os arquivos da pasta de resultados pelo SDK do Databricks.
   - com "Usar dados de mercado do dia", o Desk lê spot, r(T), q(T) e a vol no strike da última execução, com as
     mesmas regras do pipeline;
   - no S&P 500, também em R$ (Quanto).
-- **Estruturação de COE** (branch `feature/coe-pricing-risco`, etapa A7 do plano de COE): o notebook 12 numa
+- **Estruturação de COE** (etapa A7 do plano de COE, em produção desde 01/12/2026): o notebook 12 numa
   página, sobre a última rodada aprovada do Ibovespa ou do S&P 500 em reais. Termsheet, custos e margem por ano de
   prazo, solver, cascata do preço de emissão, payoff, vols, gregas, cobertura da superfície, avisos e o relatório e
   o JSON para baixar.
@@ -300,7 +300,7 @@ Em 30/11/2026, com os marcos M1 e M2 do COE no `main`, vieram mais 211 testes: 5
 `test_coe_titulo.py`, 31 em `test_coe_estrutura.py`, 23 em `test_coe_solver.py`, 32 em `test_produtos_rodada.py`,
 20 em `test_produtos_spx.py` e 20 em `test_coe_estruturacao.py`. O total vai a 520 (1 pulado).
 
-Na branch `feature/coe-pricing-risco`, a página de Estruturação de COE (A7, marco M3) trouxe mais 18: 7 em
+Em 01/12/2026, com o marco M3 no `main`, a página de Estruturação de COE (A7) trouxe mais 18: 7 em
 `test_produtos_pasta.py`, 10 em `test_dashboard_coe.py` e 1 em `test_dashboard_app.py`. O total vai a 538, e os testes
 do dashboard também passam no AppTest do Streamlit 1.38, o do Databricks Apps.
 
