@@ -309,7 +309,7 @@ No mesmo dia, as melhorias de tela da página de COE trouxeram mais 3: 1 em `tes
 
 Na branch `feature/coe-pricing-risco`, a fase B (risco por reprecificação: B0, B1 e B3) trouxe mais 30: 10 em
 `test_risco_tabelas.py`, 16 em `test_risco_var.py`, 5 em `test_risco_gregas.py` e 1 em `test_pricing.py` (o gamma com
-choque de 1%). O total vai a 573.
+choque de 1%); e 1 em `test_dashboard_app.py` (os dois VaR no app). O total vai a 574.
 
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
@@ -345,7 +345,7 @@ choque de 1%). O total vai a 573.
 | `test_markets_ibov.py` | 6 | adaptador IBOV contra as próprias células do notebook 01 |
 | `test_credentials.py` | 6 | chave da ThetaData: ordem das fontes, nunca exposta em log |
 | `test_b3_arquivos.py` | 5 | ZIP da B3 truncado não passa por "já baixado" |
-| `test_dashboard_app.py` | 4 | o app inteiro no AppTest do Streamlit, com uma pasta de resultados sintética, inclusive a página de Estruturação de COE pelo combo |
+| `test_dashboard_app.py` | 5 | o app inteiro no AppTest do Streamlit, com uma pasta de resultados sintética, inclusive a página de Estruturação de COE pelo combo e os dois VaR em Risco & Gregas |
 | `test_dashboard_coe.py` | 12 | página de Estruturação de COE: cópia do motor igual à do `src`, leitura pelo SDK (cliente falso), SPRD mais recente, orçamento além do título, nota do prazo padrão, e a página no AppTest com o solver igual ao do motor nos dois ativos |
 | `test_analytical.py` | 2 | Reiner-Rubinstein |
 | `test_barrier_types.py` | 1 | paridade e tipos de barreira |

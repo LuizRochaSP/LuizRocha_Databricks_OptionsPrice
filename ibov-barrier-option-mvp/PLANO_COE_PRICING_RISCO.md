@@ -743,6 +743,9 @@ decomposição foi conferida.
   - A reprecificação leva uns 60 segundos por ativo no 03.
   - No 03, uma falha na reprecificação não derruba o RISK com o padrão `delta_gamma`: o erro vai para
     `var_comparacao`. Com `reprecificacao`, o notebook para.
+  - **Decisão de 01/12:** ficam os dois VaR. O principal (`metrics`) segue o delta-gamma, agora com o gamma de 1%;
+    a reprecificação sai ao lado todo dia. O app mostra os dois em Risco & Gregas, com a diferença e um aviso acima
+    de 5%. A troca do principal fica para quando o histórico das diferenças pedir.
 
 **B2. Fatores de risco**
 

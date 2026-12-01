@@ -74,12 +74,20 @@ def _spx_bundle(path: Path):
     })
 
 
-def _risk(path: Path, price: float):
-    path.write_text(json.dumps({"metrics": {"price": price, "delta": 0.75, "gamma": -0.0007, "vega_1pct": 11.08,
-                                            "var": 216.97, "expected_shortfall": 252.36,
-                                            "methodology": "delta-gamma Monte Carlo with lognormal spot shocks"},
-                                "validation_decision": "APROVADO COM RESSALVAS", "validation_warn_count": 2,
-                                "limitations": []}), encoding="utf-8")
+def _risk(path: Path, price: float, var_reprecificacao: float | None = None):
+    """RISK do 03. Com `var_reprecificacao`, o bloco `var_comparacao` do M4 (o delta-gamma é o principal)."""
+    risk = {"metrics": {"price": price, "delta": 0.75, "gamma": -0.0007, "vega_1pct": 11.08,
+                        "var": 216.97, "expected_shortfall": 252.36,
+                        "methodology": "delta-gamma Monte Carlo with lognormal spot shocks"},
+            "validation_decision": "APROVADO COM RESSALVAS", "validation_warn_count": 2, "limitations": []}
+    if var_reprecificacao is not None:
+        risk["metodo_var"] = "delta_gamma"
+        risk["var_comparacao"] = {
+            "delta_gamma": {"var": 216.97, "expected_shortfall": 252.36},
+            "reprecificacao": {"var": var_reprecificacao, "expected_shortfall": var_reprecificacao * 1.15,
+                               "toques_barreira": 0},
+            "diferenca_var": var_reprecificacao - 216.97}
+    path.write_text(json.dumps(risk), encoding="utf-8")
 
 
 @unittest.skipUnless(HAS_ST, "streamlit/plotly/scipy ausentes")
@@ -95,12 +103,12 @@ class AppTests(unittest.TestCase):
             "results_file": "RESULTS_superficieVol_20261124_132739.csv", "market_date": "2026-11-19",
             "results_sha256": hashlib.sha256((pasta / "RESULTS_superficieVol_20261124_132739.csv").read_bytes())
             .hexdigest(), "warnings": []}), encoding="utf-8")
-        _risk(pasta / "RISK_superficieVol_20261124_132739.json", 22639.4)
+        _risk(pasta / "RISK_superficieVol_20261124_132739.json", 22639.4, var_reprecificacao=218.05)
         _spx_bundle(pasta / "RESULTS_spx_superficie_20261124_101500.csv")
         (pasta / "VALIDATION_spx_superficie_20261124_101500.json").write_text(json.dumps(
             {"decision": "APROVADO COM RESSALVAS", "pass_count": 19, "warn_count": 2, "fail_count": 0,
              "checks": [{"bloco": "Precificação", "controle": "Replay", "status": "PASS"}]}), encoding="utf-8")
-        _risk(pasta / "RISK_spx_superficie_20261124_101500.json", 714.29)
+        _risk(pasta / "RISK_spx_superficie_20261124_101500.json", 714.29, var_reprecificacao=160.0)
 
         class _WS:
             def list(self, base):
@@ -160,6 +168,10 @@ class AppTests(unittest.TestCase):
         self.assertEqual(metricas["Spot SPX"], "6.952,50")
         self.assertIn("Preço Down-and-Out", metricas)
         self.assertEqual(metricas["VaR 99% (1d)"], "216,97")
+        # Os dois VaR do M4: o outro método ao lado e o alerta (160 contra 216,97: -26%, acima do limite de 5%).
+        self.assertEqual(metricas["VaR 99% (reprecificação)"], "160,00")
+        self.assertEqual(metricas["Reprecificação − delta-gamma"], "-56,97")
+        self.assertTrue(any("Os dois métodos diferem -26,3%" in w.value for w in at.warning))
         # A decisão do 11 vai numa faixa (o texto não cabe num cartão); com WARN, faixa amarela.
         self.assertNotIn("Decisão", metricas)
         self.assertIn("Decisão: **APROVADO COM RESSALVAS**", [w.value for w in at.warning])
@@ -195,6 +207,24 @@ class AppTests(unittest.TestCase):
         metricas = {m.label: m.value for m in at.metric}
         self.assertEqual(metricas["Spot IBOV"], "166.376,43")
         self.assertEqual(metricas["Preço (MC)"], "22.639,40")
+        # Os dois VaR perto um do outro (+0,5%): sem alerta.
+        self.assertEqual(metricas["VaR 99% (reprecificação)"], "218,05")
+        self.assertFalse(any("Os dois métodos diferem" in w.value for w in at.warning))
+
+    def test_comparacao_dos_dois_var(self):
+        import paineis
+
+        self.assertIsNone(paineis.comparacao_var({"metrics": {}}))  # RISK de antes do M4
+        self.assertEqual(paineis.comparacao_var({"var_comparacao": {"erro": "RuntimeError: x"}}),
+                         {"erro": "RuntimeError: x"})
+        vc = {"delta_gamma": {"var": 100.0, "expected_shortfall": 120.0},
+              "reprecificacao": {"var": 104.0, "expected_shortfall": 125.0, "toques_barreira": 3}}
+        c = paineis.comparacao_var({"metodo_var": "reprecificacao", "var_comparacao": vc})
+        self.assertEqual((c["outro"], c["var_outro"], c["es_outro"], c["toques"]), ("delta_gamma", 100.0, 120.0, 3))
+        self.assertAlmostEqual(c["relativa"], 0.04)
+        self.assertFalse(c["alerta"])
+        vc["reprecificacao"]["var"] = 106.0
+        self.assertTrue(paineis.comparacao_var({"var_comparacao": vc})["alerta"])
 
 
 if __name__ == "__main__":
