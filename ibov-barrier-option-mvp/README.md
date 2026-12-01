@@ -304,6 +304,9 @@ Em 01/12/2026, com o marco M3 no `main`, a página de Estruturação de COE (A7)
 `test_produtos_pasta.py`, 10 em `test_dashboard_coe.py` e 1 em `test_dashboard_app.py`. O total vai a 538, e os testes
 do dashboard também passam no AppTest do Streamlit 1.38, o do Databricks Apps.
 
+No mesmo dia, as melhorias de tela da página de COE trouxeram mais 3: 1 em `test_coe_estruturacao.py` e 2 em
+`test_dashboard_coe.py`. O total vai a 541 (1 pulado).
+
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
 | `test_produtos.py` | 57 | interface de produtos do COE: adaptadores no mesmo número dos pricers, cenários vetoriais, carteira, Quanto e gregas por diferenças finitas |
@@ -313,7 +316,7 @@ do dashboard também passam no AppTest do Streamlit 1.38, o do Databricks Apps.
 | `test_produtos_rodada.py` | 32 | rodada aprovada (validação, SHA-256, backfill, falhas de integridade), estado de mercado do IBOV, vol por vencimento em ACT/365, limpeza dos pontos (fora do dinheiro, call que sobe com o strike), cobertura e as regressões do cap do A6 (24/11 e 27/11) |
 | `test_produtos_spx.py` | 20 | S&P 500 em reais: calendário da B3 estendido, curva DI longa do SPRD (igual à da `di_curve` no primeiro ano), forward/r/q do SPX, os dois relógios (DU/252 e ACT/365), COE Quanto contra a fórmula fechada e contra Monte Carlo na medida do dólar, estruturação e rodadas em disco |
 | `test_produtos_pasta.py` | 7 | a pasta do pipeline como protocolo: a rodada aprovada, o Quanto e a curva DI saem iguais da pasta local e de uma pasta em memória (o Workspace lido pelo SDK, no app), com as mesmas exigências de integridade |
-| `test_coe_estruturacao.py` | 20 | estruturação do notebook 12: decomposição, custos e margem alvo por ano de prazo, solver, gregas por perna, vols, cobertura e limpeza, avisos, relatório, JSON e estrutura do notebook (IBOV e S&P 500 em reais) |
+| `test_coe_estruturacao.py` | 21 | estruturação do notebook 12: decomposição, custos e margem alvo por ano de prazo, solver, gregas por perna, vols, cobertura e limpeza, avisos, relatório, JSON e estrutura do notebook (IBOV e S&P 500 em reais) |
 | `test_pricing.py` | 40 | motor Monte Carlo, validação das entradas, reprodutibilidade, gregas |
 | `test_markets_spx.py` | 30 | adaptador do S&P 500: normalização da ThetaData, prazos AM/PM, núcleo de vol idêntico ao do notebook 01, paridade, limpeza com problemas injetados |
 | `test_extensions.py` | 23 | rebate, binários Down, estruturas Knock-In, Range Accrual, Double Touch |
@@ -336,7 +339,7 @@ do dashboard também passam no AppTest do Streamlit 1.38, o do Databricks Apps.
 | `test_credentials.py` | 6 | chave da ThetaData: ordem das fontes, nunca exposta em log |
 | `test_b3_arquivos.py` | 5 | ZIP da B3 truncado não passa por "já baixado" |
 | `test_dashboard_app.py` | 4 | o app inteiro no AppTest do Streamlit, com uma pasta de resultados sintética, inclusive a página de Estruturação de COE pelo combo |
-| `test_dashboard_coe.py` | 10 | página de Estruturação de COE: cópia do motor igual à do `src`, leitura pelo SDK (cliente falso), SPRD mais recente, e a página no AppTest com o solver igual ao do motor nos dois ativos |
+| `test_dashboard_coe.py` | 12 | página de Estruturação de COE: cópia do motor igual à do `src`, leitura pelo SDK (cliente falso), SPRD mais recente, orçamento além do título, nota do prazo padrão, e a página no AppTest com o solver igual ao do motor nos dois ativos |
 | `test_analytical.py` | 2 | Reiner-Rubinstein |
 | `test_barrier_types.py` | 1 | paridade e tipos de barreira |
 

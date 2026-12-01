@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import numpy as np
 
@@ -215,8 +215,9 @@ class Estruturacao:
                 entra = "" if c["entra"] else " | fora da regra"
                 faixa = ("sem pontos" if c.get("strike_min_pct") is None else
                          f"strikes {_pct(c['strike_min_pct'])} a {_pct(c['strike_max_pct'])} do spot")
-                linhas.append(f"  {c['du']:>4} DU | {c['pontos']:>3} pontos{_limpeza(c)} | {faixa} | {cobre}"
-                              f"{entra}")
+                quando = f" | {date.fromisoformat(c['vencimento']):%d/%m/%Y}" if c.get("vencimento") else ""
+                linhas.append(f"  {c['du']:>4} DU{quando} | {c['pontos']:>3} pontos{_limpeza(c)} | {faixa} | "
+                              f"{cobre}{entra}")
             prazo = "nenhum" if self.prazo_cobertura is None else f"{self.prazo_cobertura} DU"
             linhas.append(f"  Vencimento mais longo que cobre {' e '.join(rotulos)}: {prazo}")
         linhas.append(self._linha_custos())
@@ -261,6 +262,14 @@ class Estruturacao:
 
 
 # --------------------------------------------------------------------------------------------- montagem
+
+def _com_data(cobertura: list[dict], data: date | None) -> list[dict]:
+    """Acrescenta a data de cada vencimento (data de mercado + T em dias corridos, ACT/365). Dois vencimentos podem
+    ter o mesmo DU: o S&P 500 vence em dias sem pregão na B3 (24/12, 31/12), que contam como o dia útil anterior."""
+    if data is None:
+        return list(cobertura)
+    return [{**c, "vencimento": (data + timedelta(days=round(c["t"] * 365))).isoformat()} for c in cobertura]
+
 
 def _limpeza(c: dict) -> str:
     """" (de 6: 1 dentro do dinheiro, 1 com a call subindo; convexidade perdida em 2)" para a linha da cobertura."""
@@ -439,7 +448,7 @@ def estruturar(termsheet: TermsheetBase, estado: EstadoMercado, *, preco_emissao
         from ibov_barrier.produtos.rodada import prazo_por_cobertura
 
         niveis = _niveis(final)
-        cobertura = tuple(superficie.cobertura(niveis))
+        cobertura = tuple(_com_data(superficie.cobertura(niveis), estado.data))
         prazo_cobertura = prazo_por_cobertura(superficie, list(niveis.values()))
         min_pontos = int(superficie.min_pontos)
     return Estruturacao(termsheet=termsheet, decomposicao=decomposicao, solucao=solucao, custos=custos,

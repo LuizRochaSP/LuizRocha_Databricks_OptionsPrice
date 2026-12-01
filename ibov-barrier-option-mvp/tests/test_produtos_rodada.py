@@ -299,6 +299,11 @@ class TestEstadoIbov(unittest.TestCase):
         self.assertEqual(regra, REGRA_DEPOIS_DO_ULTIMO)
         _, regra = superficie.cotada(0.3 * SPOT, 2.0)
         self.assertEqual(regra, f"{REGRA_FORA_DOS_STRIKES}; {REGRA_DEPOIS_DO_ULTIMO}")
+        # Menos de um dia depois do último vencimento é o próprio vencimento (o S&P 500 vence de manhã, horas antes
+        # do fim do prazo do COE): o rótulo não diz "depois do último". A partir de um dia, diz.
+        for dias, esperado in ((0.27, REGRA_INTERPOLADA), (2.0, REGRA_DEPOIS_DO_ULTIMO)):
+            _, regra = superficie.cotada(SPOT, 2.0, t_sup=venc[-1][1] + dias / 365)
+            self.assertEqual(regra, esperado)
 
     def test_vol_do_pricer_tem_a_variancia_total_act365(self):
         mercado = self.e.ativo("IBOV")

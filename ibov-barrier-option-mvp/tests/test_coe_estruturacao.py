@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from math import log
 from pathlib import Path
 
@@ -117,6 +117,9 @@ class TestEstruturar(unittest.TestCase):
         self.assertTrue(all(c["cobre_strike"] and c["cobre_cap"] for c in est.cobertura))
         self.assertEqual(est.prazo_cobertura, 252)
         self.assertEqual(est.min_pontos, 3)
+        # A data de cada vencimento: a de mercado mais o T em dias corridos (ACT/365).
+        self.assertEqual([c["vencimento"] for c in est.cobertura],
+                         ["2026-01-02", "2026-02-27", "2026-06-01", "2026-12-01"])
         estreita = estruturar(_ts(cap=1.0), self.e, **CUSTOS)  # cap de 100%: k acima do último strike
         self.assertIsNone(estreita.prazo_cobertura)
         self.assertTrue(any(a.startswith("Vol do cap (nível de 200% do S0) fora dos strikes") for a in estreita.avisos))
@@ -127,6 +130,14 @@ class TestEstruturar(unittest.TestCase):
         self.assertIn("Vencimentos com menos de 3 pontos ficam fora da regra da vol: 252 DU (1 ponto).",
                       com_descarte.avisos)
         self.assertEqual([c["entra"] for c in com_descarte.cobertura], [True, True, True, False])
+
+    def test_data_do_vencimento_separa_o_mesmo_du(self):
+        # O S&P 500 vence em 23/12 e em 24/12 (sem pregão na B3): os dois contam 18 DU; a data os separa.
+        from ibov_barrier.coe.estruturacao import _com_data
+
+        linhas = _com_data([{"du": 18, "t": 26 / 365}, {"du": 18, "t": 26.73 / 365}], date(2026, 11, 27))
+        self.assertEqual([c["vencimento"] for c in linhas], ["2026-12-23", "2026-12-24"])
+        self.assertEqual(_com_data([{"du": 18, "t": 0.1}], None), [{"du": 18, "t": 0.1}])
 
     def test_limpeza_no_relatorio_e_nos_avisos(self):
         objetos = dict(self.rodada.objetos)
@@ -147,7 +158,8 @@ class TestEstruturar(unittest.TestCase):
                                             "(arbitragem estática): "))
         self.assertIn("(call, vol ", aviso[0])
         texto = est.texto()
-        self.assertIn(" 252 DU |  11 pontos (de 13: 1 dentro do dinheiro, 1 com a call subindo) | strikes ", texto)
+        self.assertIn(" 252 DU | 01/12/2026 |  11 pontos (de 13: 1 dentro do dinheiro, 1 com a call subindo) | "
+                      "strikes ", texto)
         self.assertIn("depois da limpeza: só fora do dinheiro", texto)
         dados = json.loads(json.dumps(est.como_dict(), allow_nan=False))
         self.assertIn("fora do dinheiro", dados["superficie"]["limpeza"])
@@ -220,7 +232,8 @@ class TestEstruturar(unittest.TestCase):
         self.assertEqual(linhas[-1], "FIM DO RELATÓRIO")
         for trecho in ("Rodada: VALIDATION_superficieVol_20261124_190000.json", "spread do emissor 100 bp",
                        "Vol cotada: strike 100%", "Vol no pricer (prazo em DU", "Cobertura da superfície",
-                       " 252 DU |  13 pontos | strikes ", "Vencimento mais longo que cobre strike e cap: 252 DU",
+                       " 252 DU | 01/12/2026 |  13 pontos | strikes ",
+                       "Vencimento mais longo que cobre strike e cap: 252 DU",
                        "Preço de emissão", "Título (proteção)", "Margem", "Solver: cap para margem de 2,5%",
                        "Termsheet resolvido:", "Delta:", "CS01", "Theta:", "Avisos:", "(nenhum)"):
             self.assertIn(trecho, texto)

@@ -21,6 +21,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import mercado as mk
+import multiativos as ma
 from ibov_barrier.pricing import price_down_and_out_call, MarketData, BarrierContract
 from ibov_barrier.pricing_barriers import (
     price_down_and_out_put,
@@ -477,42 +478,45 @@ def render(ativo: AtivoDesk, mercado: mk.MercadoDia | None = None, quanto_ref: d
         if is_range:
             # Range Accrual não tem payoff linear: barra com o cupom acumulado se S ficar na faixa.
             fig_payoff.add_trace(go.Scatter(x=s_t, y=payoff, mode='lines', name='Cupom', fill='tozeroy',
-                                            line=dict(color='#2ca02c', width=2, shape='hv'),
-                                            fillcolor='rgba(44, 160, 44, 0.35)'))
+                                            line=dict(color=ma.WARM[1], width=2, shape='hv'),
+                                            fillcolor='rgba(255, 194, 51, 0.30)'))
         else:
-            fig_payoff.add_trace(go.Scatter(x=s_t, y=payoff, mode='lines', name='Payoff', line=dict(color='#2ca02c', width=3)))
+            fig_payoff.add_trace(go.Scatter(x=s_t, y=payoff, mode='lines', name='Payoff', line=dict(color=ma.WARM[1], width=3)))
         if is_two_barrier:
             for level, label, pos in ((sim_lower, "L", "top left"), (sim_upper, "U", "top right")):
                 if level is not None:
                     if is_sequential:
                         label += " (KI)" if (label == "L") == ki_is_lower else " (KO)"
-                    fig_payoff.add_vline(x=level, line_dash="dash", line_color="red", annotation_text=f"Barreira {label}", annotation_position=pos)
+                    fig_payoff.add_vline(x=level, line_dash="dash", line_color=ma.WARM[3], annotation_text=f"Barreira {label}", annotation_position=pos)
         elif is_step:
-            fig_payoff.add_vline(x=sim_barrier, line_dash="dash", line_color="red",
+            fig_payoff.add_vline(x=sim_barrier, line_dash="dash", line_color=ma.WARM[3],
                                  annotation_text="Barreira 1", annotation_position="top left")
-            fig_payoff.add_vline(x=sim_barrier_2, line_dash="dash", line_color="#d62728",
+            fig_payoff.add_vline(x=sim_barrier_2, line_dash="dash", line_color=ma.WARM[4],
                                  annotation_text=f"Barreira 2 (a partir de {step_change_time:.2f} ano)",
                                  annotation_position="bottom left")
         else:
             barrier_label = "Barreira (Knock-In)" if is_knock_in else ("Barreira" if is_binary else "Barreira (Knock-Out)")
-            fig_payoff.add_vline(x=sim_barrier, line_dash="dash", line_color="red", annotation_text=barrier_label, annotation_position="top left")
+            fig_payoff.add_vline(x=sim_barrier, line_dash="dash", line_color=ma.WARM[3], annotation_text=barrier_label, annotation_position="top left")
         if has_strike:
-            fig_payoff.add_vline(x=sim_strike, line_dash="dot", line_color="orange", annotation_text="Strike", annotation_position="top right")
+            fig_payoff.add_vline(x=sim_strike, line_dash="dot", line_color=ma.WARM[2], annotation_text="Strike", annotation_position="top right")
         if is_range:
-            fig_payoff.add_hline(y=sim_coupon * escala, line_dash="dash", line_color="#00A3E0",
+            fig_payoff.add_hline(y=sim_coupon * escala, line_dash="dash", line_color=ma.WARM[0],
                                  annotation_text=f"Cupom máximo {sim_accrual_rate:.2%} a.a. × {sim_maturity:.2f} ano ({moeda} {sim_coupon * escala:,.2f})")
         elif is_binary or is_double:
             # Linha horizontal tracejada no nível do Payout/Notional escolhido
             level_label = "Notional" if is_range else "Payout"
-            fig_payoff.add_hline(y=sim_payout, line_dash="dash", line_color="#00A3E0", annotation_text=f"{level_label} ({moeda} {sim_payout:,.0f})")
+            fig_payoff.add_hline(y=sim_payout, line_dash="dash", line_color=ma.WARM[0], annotation_text=f"{level_label} ({moeda} {sim_payout:,.0f})")
         payoff_title = "Diagrama de Accrual (cupom se S ficar na faixa em todos os fixings)" if is_range else "Payoff no Vencimento"
         if is_path_barrier:
             payoff_title = ("Payoff no Vencimento (se " + ("viva" if path_knock == "out" else "ativada")
                             + "; o evento de barreira depende da trajetória)")
         if quanto:
             payoff_title += f" em R$ (pontos × {fx_fixed:,.4f})"
-        fig_payoff.update_layout(title=payoff_title, xaxis_title=ativo.eixo_x, yaxis_title=f"Lucro/Prejuízo ({moeda})", height=350, margin=dict(l=20, r=20, t=40, b=20))
-        st.plotly_chart(fig_payoff, use_container_width=True)
+        ma.style(fig_payoff, payoff_title, height=350)
+        fig_payoff.update_layout(margin=dict(l=20, r=20, t=50, b=20), title_font_size=13, showlegend=False)
+        fig_payoff.update_xaxes(title_text=ativo.eixo_x)
+        fig_payoff.update_yaxes(title_text=f"Lucro/Prejuízo ({moeda})")
+        ma._chart(st, fig_payoff)  # theme=None: o Streamlit não troca o fundo preto
 
         # TRAVAS DE UX COM MENSAGENS AMIGÁVEIS
         is_invalid = False

@@ -104,13 +104,14 @@ O notebook 12 numa página (etapa A7 do plano de COE). O motor é o mesmo: `prod
     mesma data e a curva DI1 inteira do SPRD da pasta `data` do Git folder de produção (`DADOS_BASE_PATH`).
   - A pasta de resultados é lida pelo SDK (`PastaWorkspace`, o protocolo `Pasta` do motor). O mercado fica 10 min
     no cache; o botão do pipeline limpa o cache.
-- **Termsheet:** nominal, prazo em dias úteis (padrão: o vencimento mais longo da regra da vol), direção, proteção,
-  participação, strike e cap (ou sem cap).
+- **Termsheet:** nominal, prazo em dias úteis, direção, proteção, participação, strike e cap (ou sem cap).
+  - O prazo padrão é o vencimento mais longo da regra da vol (pelo menos 3 pontos). Ele muda com a liquidez do
+    dia, e uma nota abaixo do campo diz quais vencimentos mais longos ficaram fora por falta de pontos.
 - **Custos e margem por ano de prazo:** distribuição 1,5%, operacional 0,25%, reservas 0,25% e margem alvo 1,5%,
   todos ao ano (os padrões do notebook 12); spread do emissor sobre o DI e preço de emissão.
 - **Solver:** participação, proteção, cap ou strike para a margem alvo, ou nenhum.
-- **Saída:** margem (na emissão e ao ano), título, opções, custos; a mensagem do solver; a cascata do preço de
-  emissão e o payoff no vencimento; a tabela digitado x resolvido; vols por nível com a regra; Quanto; gregas por
+- **Saída:** margem (na emissão e ao ano), título, opções, custos; a mensagem do solver; o orçamento além do
+  título (barras deitadas: emissão menos título, opções, custos, reservas e margem) e o payoff no vencimento; a tabela digitado x resolvido; vols por nível com a regra; Quanto; gregas por
   perna; cobertura da superfície; avisos; e o relatório em texto e o JSON do notebook 12 para baixar.
 - Os textos do motor já vêm no padrão brasileiro, e a página os entrega ao `formato_br` sem trocar os separadores
   de novo.

@@ -160,7 +160,9 @@ class AppTests(unittest.TestCase):
         self.assertEqual(metricas["Spot SPX"], "6.952,50")
         self.assertIn("Preço Down-and-Out", metricas)
         self.assertEqual(metricas["VaR 99% (1d)"], "216,97")
-        self.assertEqual(metricas["Decisão"], "APROVADO COM RESSALVAS")
+        # A decisão do 11 vai numa faixa (o texto não cabe num cartão); com WARN, faixa amarela.
+        self.assertNotIn("Decisão", metricas)
+        self.assertIn("Decisão: **APROVADO COM RESSALVAS**", [w.value for w in at.warning])
         legendas = " ".join(c.value for c in at.caption)
         self.assertIn("Monte Carlo delta-gamma com choques lognormais no spot", legendas)  # item 5
         self.assertIn("executado em 24/11/2026 10:15:00", legendas)  # item 1

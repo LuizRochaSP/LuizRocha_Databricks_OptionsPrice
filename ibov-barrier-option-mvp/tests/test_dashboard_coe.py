@@ -150,6 +150,8 @@ class TestLeituraPeloSdk(unittest.TestCase):
             self.assertEqual(str(r.results_path), f"{base}/RESULTS_superficieVol_20261124_190000.csv")
             m = coe_tela.carregar_ibov(pasta)
             self.assertEqual((m.chave, m.ativo, m.quanto, m.prazo_padrao), ("ibov", "IBOV", None, 252))
+            self.assertEqual(m.nota_prazo, "Padrão de hoje: 252 DU, o vencimento mais longo com pelo menos 3 pontos "
+                                           "na superfície.")
 
     def test_sprd_mais_recente_volta_ate_achar(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -187,6 +189,42 @@ class TestLeituraPeloSdk(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 coe_tela.carregar_spx(PastaLocal(res), _ler_local(Path(tmp) / "vazia"))
 
+
+@unittest.skipUnless(HAS_DEPS, "streamlit, plotly, scipy, exchange_calendars ou lxml ausente")
+class TestGraficoENotaDoPrazo(unittest.TestCase):
+    def test_cascata_mostra_o_orcamento_alem_do_titulo(self):
+        # Os números do Ibovespa de 30/11 no app: título 96,21%, opções 2,80%, custos 0,56%, margem 0,42%.
+        from types import SimpleNamespace
+
+        d = SimpleNamespace(nominal=1_000_000.0, preco_emissao=1_000_000.0, titulo=962_133.19, opcoes=28_005.70,
+                            custo_distribuicao=4_226.19, custo_operacional=704.37, reservas=704.37, margem=4_226.18)
+        fig = coe_tela._cascata(d)
+        barras = fig.data[0]
+        self.assertEqual(barras.orientation, "h")
+        self.assertEqual(list(barras.y), ["Emissão menos título", "Opções", "Distribuição", "Operacional", "Reservas",
+                                          "Margem"])
+        self.assertAlmostEqual(barras.x[0], 3.786681, places=6)
+        self.assertAlmostEqual(sum(barras.x[:-1]), barras.x[-1], places=9)  # o que sobra do título vira a margem
+        self.assertEqual(fig.layout.xaxis.title.text, "% do nominal (título: 96,21%)")
+        baixo, alto = fig.layout.xaxis.range
+        self.assertEqual(baixo, 0.0)
+        self.assertGreater(alto, barras.x[0])  # espaço para o valor fora da barra
+
+    def test_nota_do_prazo_padrao_lista_os_longos_fora(self):
+        # 30/11: o vencimento de 90 DU ficou com 1 ponto e o de 109 DU com 2; o padrão caiu para 71 DU.
+        from types import SimpleNamespace as NS
+
+        def venc(du, t, pontos):
+            return NS(dias_uteis=du, t=t, pontos=pontos)
+
+        vol = NS(vencimentos=(venc(25, 0.10, 13), venc(71, 0.29, 8)),
+                 descartados=(venc(2, 0.01, 1), venc(90, 0.36, 1), venc(109, 0.44, 2)), min_pontos=3)
+        estado = NS(ativo=lambda nome: NS(vol=vol))
+        self.assertEqual(coe_tela._prazo_padrao(estado, "IBOV"), 71)
+        self.assertEqual(coe_tela._nota_prazo(estado, "IBOV"),
+                         "Padrão de hoje: 71 DU, o vencimento mais longo com pelo menos 3 pontos na superfície. Mais "
+                         "longos, fora por falta de pontos: 90 DU (1 ponto), 109 DU (2 pontos).")
+        self.assertEqual(coe_tela._nota_prazo(NS(ativo=lambda nome: NS(vol=0.2)), "IBOV"), "")  # vol número
 
 def _esperado(m, *, prazo_du, cap, parametro="participacao", margem=0.015, spread=100.0, **campos):
     ts = Participacao(ativo=m.ativo, nivel_inicial=m.spot, vencimento=prazo_du / 252, nominal=1_000_000.0, cap=cap,

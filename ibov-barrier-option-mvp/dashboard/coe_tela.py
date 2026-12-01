@@ -113,6 +113,7 @@ class MercadoCOE:
     proveniencia: dict
     avisos: tuple[str, ...]
     prazo_padrao: int          # DU: o último vencimento da regra da vol
+    nota_prazo: str = ""       # por que o padrão é esse (e os vencimentos mais longos que ficaram fora)
 
     @property
     def spot(self) -> float:
@@ -122,6 +123,24 @@ class MercadoCOE:
 def _prazo_padrao(estado: EstadoMercado, ativo: str) -> int:
     vencimentos = getattr(estado.ativo(ativo).vol, "vencimentos", ())
     return int(vencimentos[-1].dias_uteis) if vencimentos else DU_ANO
+
+
+def _nota_prazo(estado: EstadoMercado, ativo: str) -> str:
+    """O padrão muda com a liquidez do dia: um vencimento longo com menos pontos que o mínimo sai da regra da vol, e o
+    padrão cai para o anterior. A nota diz qual é o padrão de hoje e quais vencimentos mais longos ficaram fora."""
+    vol = estado.ativo(ativo).vol
+    usados = getattr(vol, "vencimentos", ())
+    if not usados:
+        return ""
+    ultimo = usados[-1]
+    nota = (f"Padrão de hoje: {ultimo.dias_uteis} DU, o vencimento mais longo com pelo menos {vol.min_pontos} pontos "
+            f"na superfície.")
+    fora = [v for v in getattr(vol, "descartados", ()) if v.t > ultimo.t]
+    if fora:
+        nota += (" Mais longos, fora por falta de pontos: "
+                 + ", ".join(f"{v.dias_uteis} DU ({v.pontos} ponto{'s' if v.pontos != 1 else ''})" for v in fora)
+                 + ".")
+    return nota
 
 
 def _avisos_da_rodada(rodada) -> list[str]:
@@ -137,7 +156,7 @@ def carregar_ibov(pasta) -> MercadoCOE:
     rodada = ultima_rodada_aprovada(pasta)
     estado = estado_ibov(rodada)
     return MercadoCOE("ibov", "IBOV", None, estado, rodada.proveniencia(), tuple(_avisos_da_rodada(rodada)),
-                      _prazo_padrao(estado, "IBOV"))
+                      _prazo_padrao(estado, "IBOV"), _nota_prazo(estado, "IBOV"))
 
 
 def carregar_spx(pasta, ler_dados: Callable[[str], bytes]) -> MercadoCOE:
@@ -153,7 +172,7 @@ def carregar_spx(pasta, ler_dados: Callable[[str], bytes]) -> MercadoCOE:
     proveniencia = {**rodada.proveniencia(), **quanto.proveniencia(), "sprd_file": sprd.name,
                     "sprd_date": data_b3.isoformat(), "curva_di_ultimo_du": int(max(curva.vertices))}
     return MercadoCOE("spx", ATIVO_SPX, PAR_QUANTO, estado, proveniencia, tuple(avisos),
-                      _prazo_padrao(estado, ATIVO_SPX))
+                      _prazo_padrao(estado, ATIVO_SPX), _nota_prazo(estado, ATIVO_SPX))
 
 
 # ------------------------------------------------------------------------------------- conta
@@ -197,20 +216,34 @@ def md(texto: str) -> str:
 
 
 def _cascata(d) -> go.Figure:
+    """O orçamento além do título: o preço de emissão menos o título, repartido em opções, custos, reservas e margem.
+
+    O título leva 80% a 97% do nominal; na escala dele, o resto (o que o estruturador decide) ficava ilegível. O
+    título está no cartão ao lado, no eixo e na tabela. Barras deitadas: os rótulos cabem em qualquer largura.
+    """
     n = d.nominal
-    rotulos = ["Preço de emissão", "Título", "Opções", "Distribuição", "Operacional", "Reservas", "Margem"]
-    valores = [d.preco_emissao / n, -d.titulo / n, -d.opcoes / n, -d.custo_distribuicao / n,
-               -d.custo_operacional / n, -d.reservas / n, d.margem / n]
+    rotulos = ["Emissão menos título", "Opções", "Distribuição", "Operacional", "Reservas", "Margem"]
+    valores = [100 * (d.preco_emissao - d.titulo) / n, -100 * d.opcoes / n, -100 * d.custo_distribuicao / n,
+               -100 * d.custo_operacional / n, -100 * d.reservas / n, 100 * d.margem / n]
+    fim = np.cumsum(valores[:-1]).tolist() + [valores[-1]]  # onde cada barra termina; a margem sai do zero
+    inicio = [0.0] + fim[:-2] + [0.0]
+    baixo, alto = min(0.0, *fim), max(0.0, *fim)
+    folga = 0.3 * (alto - baixo or 1.0)  # espaço para os valores à direita das barras
     fig = go.Figure(go.Waterfall(
-        x=rotulos, y=[100 * v for v in valores], measure=["absolute"] + ["relative"] * 5 + ["total"],
-        text=[f"{100 * v:.2f}%" for v in valores], textposition="outside", cliponaxis=False,
-        connector=dict(line=dict(color=multiativos.MUTED, width=1)),
+        orientation="h", y=rotulos, x=valores, measure=["absolute"] + ["relative"] * 4 + ["total"],
+        textposition="none", connector=dict(line=dict(color=multiativos.MUTED, width=1)),
         increasing=dict(marker=dict(color=multiativos.WARM[1])),
         decreasing=dict(marker=dict(color=multiativos.WARM[3])),
         totals=dict(marker=dict(color=multiativos.WARM[0])),
-        hovertemplate="%{x}<br>%{y:.2f}% do nominal<extra></extra>"))
-    multiativos.style(fig, "Decomposição do preço de emissão (% do nominal)", height=420)
-    fig.update_yaxes(title_text="% do nominal")
+        hovertemplate="%{y}<br>%{x:.2f}% do nominal<extra></extra>"))
+    multiativos.style(fig, "Orçamento além do título (% do nominal)", height=420)
+    # O valor sempre à direita da barra: nas barras que descem, "outside" o punha à esquerda, em cima do rótulo.
+    for rotulo, v, a, b in zip(rotulos, valores, inicio, fim):
+        fig.add_annotation(x=max(a, b), y=rotulo, text=f"{v:.2f}%", showarrow=False, xanchor="left", xshift=4,
+                           font=dict(color="white", size=12))
+    fig.update_yaxes(autorange="reversed", automargin=True)
+    fig.update_xaxes(range=[baixo - (0.05 * folga if baixo < 0 else 0.0), alto + folga],
+                     title_text=formato_br.br_texto(f"% do nominal (título: {100 * d.titulo / n:.2f}%)"))
     return fig
 
 
@@ -288,6 +321,8 @@ def render(carregar: Callable[[str], MercadoCOE]):
         prazo = st.number_input("Prazo (dias úteis)", min_value=1, max_value=2_520, value=m.prazo_padrao, step=1,
                                 key=f"coe_prazo_{chave}",
                                 help=f"Padrão: o vencimento mais longo da regra da vol ({m.prazo_padrao} DU).")
+        if m.nota_prazo:
+            st.caption(m.nota_prazo)
         direcao = st.radio("Direção", ["alta", "baixa"], horizontal=True, key="coe_direcao")
         protecao = st.number_input("Proteção (% do nominal)", 0.0, 150.0, 100.0, 0.5, key="coe_protecao")
         participacao = st.number_input("Participação (%)", 0.0, 1_000.0, 100.0, 5.0, key="coe_participacao")
@@ -376,7 +411,10 @@ def _resultado(m: MercadoCOE, est: Estruturacao):
                    "em R$ por dia útil.")
     with st.expander(f"Cobertura da superfície ({len(est.cobertura)} vencimentos)", expanded=False):
         if est.cobertura:
-            st.dataframe(pd.DataFrame(est.cobertura), use_container_width=True, hide_index=True)
+            cobertura = pd.DataFrame(est.cobertura)
+            if "vencimento" in cobertura:  # a data logo depois do DU: dois vencimentos podem ter o mesmo DU
+                cobertura.insert(1, "vencimento", cobertura.pop("vencimento"))
+            st.dataframe(cobertura, use_container_width=True, hide_index=True)
         prazo = "nenhum" if est.prazo_cobertura is None else f"{est.prazo_cobertura} DU"
         st.caption(f"Vencimento mais longo que cobre o strike e o cap: {prazo}")
     with st.expander(f"Avisos ({len(est.avisos)})", expanded=bool(est.avisos)):

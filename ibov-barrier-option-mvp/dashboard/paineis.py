@@ -150,7 +150,7 @@ def motor(pricing: dict | None, sim_diag: dict | None, ativo: str):
     """Diagnóstico da simulação (caminhos, passos, semente, monitoramento) e a visualização do Monte Carlo."""
     st.header("Diagnóstico da Simulação Monte Carlo")
     if sim_diag:
-        col1, col2, col3, col4 = st.columns(4)
+        col1, col2, col3, col4 = st.columns([1, 1, 1, 2])  # o texto do monitoramento é o mais longo
         col1.metric("Caminhos", f"{sim_diag.get('paths', 0):,}")
         col2.metric("Passos", f"{sim_diag.get('steps', 0):,}")
         col3.metric("Seed", sim_diag.get("seed", "—"))

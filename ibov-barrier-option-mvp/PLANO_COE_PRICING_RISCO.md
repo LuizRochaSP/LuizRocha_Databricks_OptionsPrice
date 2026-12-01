@@ -655,13 +655,16 @@ Implementação de 30/11 (`dashboard/coe_tela.py`, item "Estruturação de COE" 
     Databricks, a permissão de uma pasta Git vale para ela inteira.
   - Deploy do `dashboard-renda-fixa` às 09h09. Na produção, os dois ativos abriram com os mesmos números, e o
     relatório do S&P 500 em reais baixou igual. O `coe-preview` foi apagado, e as permissões dele saíram junto.
-- **Melhorias anotadas:**
-  - A cascata fica ilegível nos itens pequenos, porque o título ocupa mais de 80% da escala.
-  - O prazo padrão muda com a liquidez do dia. No Ibovespa, foi de 91 DU (27/11) para 71 DU (30/11), porque o
-    vencimento de 90 DU ficou com 1 ponto.
-  - No relatório, a cobertura repete "18 DU" e "21 DU": vencimentos americanos em dias sem pregão na B3 (24/12 e
-    31/12) ficam com o mesmo prazo do dia anterior. A linha deveria mostrar a data. E o vencimento de 384 DU
-    aparece como "depois do último vencimento" por menos de 1 dia.
+- **Melhorias de 01/12/2026** (vistas na conferência da produção):
+  - **Cascata:** o título ocupa de 80% a 97% da escala, e os itens pequenos ficavam ilegíveis. Agora o gráfico
+    mostra o orçamento além do título, em barras deitadas: emissão menos título, opções, custos, reservas e margem.
+    O título fica no cartão, no eixo e na tabela.
+  - **Prazo padrão:** continua o vencimento mais longo com pelo menos 3 pontos, mas muda com a liquidez do dia (no
+    Ibovespa, 91 DU em 27/11 e 71 DU em 30/11, porque o vencimento de 90 DU ficou com 1 ponto). Uma nota abaixo
+    do campo diz o padrão de hoje e quais vencimentos mais longos ficaram fora.
+  - **Relatório:** a cobertura mostra a data de cada vencimento. Vencimentos americanos em dias sem pregão na B3
+    (24/12 e 31/12) têm o mesmo DU do dia anterior, e a data os separa. A regra da vol só diz "depois do último
+    vencimento" a partir de 1 dia além dele: o S&P 500 vence de manhã, horas antes do fim do prazo do COE.
 
 **Pronto quando:** o primeiro caso roda de ponta a ponta no notebook e no app, os testes estão verdes e a
 decomposição foi conferida.
