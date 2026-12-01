@@ -394,7 +394,7 @@ class TestEstruturacaoSPX(unittest.TestCase):
         self.assertIn("DV01 (juros em USD, paralelo):", texto)
         self.assertIn("COE SPX em reais (Quanto USDBRL)", texto)
         dados = json.loads(json.dumps(est.como_dict(), allow_nan=False))
-        self.assertEqual(dados["schema_version"], 5)
+        self.assertEqual(dados["schema_version"], 6)
         self.assertEqual(dados["termsheet"]["quanto"], "USDBRL")
         self.assertEqual(dados["mercado"]["quanto"]["par"], "USDBRL")
         self.assertIn("dv01[USD]", dados["gregas"]["COE"])

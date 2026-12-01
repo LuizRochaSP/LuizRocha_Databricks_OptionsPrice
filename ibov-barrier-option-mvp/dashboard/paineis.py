@@ -16,6 +16,28 @@ import multiativos as ma
 METODOLOGIA_PT = {
     "delta-gamma Monte Carlo with lognormal spot shocks": "Monte Carlo delta-gamma com choques lognormais no spot",
 }
+# Acima desta diferença entre os dois VaR, o delta-gamma perde precisão: a posição ficou não linear (perto da
+# barreira, por exemplo) e vale o VaR por reprecificação (B1 do plano de COE).
+LIMITE_DIFERENCA_VAR = 0.05
+NOMES_METODO = {"delta_gamma": "delta-gamma", "reprecificacao": "reprecificação"}
+
+
+def comparacao_var(risk: dict) -> dict | None:
+    """Os dois VaR que o notebook 03 grava em `var_comparacao` (desde o M4): o método principal (o de `metrics`),
+    o outro, a diferença reprecificação − delta-gamma e o alerta. `None` em RISK antigos, sem a comparação."""
+    vc = risk.get("var_comparacao")
+    if not vc:
+        return None
+    if "erro" in vc:
+        return {"erro": vc["erro"]}
+    principal = risk.get("metodo_var", "delta_gamma")
+    outro = "reprecificacao" if principal == "delta_gamma" else "delta_gamma"
+    dg, rp = vc["delta_gamma"]["var"], vc["reprecificacao"]["var"]
+    relativa = (rp / dg - 1.0) if dg > 0 else None
+    return {"principal": principal, "outro": outro, "var_outro": vc[outro]["var"],
+            "es_outro": vc[outro]["expected_shortfall"], "diferenca": rp - dg, "relativa": relativa,
+            "toques": int(vc["reprecificacao"].get("toques_barreira", 0)),
+            "alerta": relativa is not None and abs(relativa) > LIMITE_DIFERENCA_VAR}
 
 
 def resumo_pricer(metadata: dict, pricing: dict, nome_spot: str):
@@ -81,6 +103,24 @@ def risco(risk: dict | None, fonte: str | None, falta: str | None):
         f"{m.get('horizon_days', 1)} dia(s), {m.get('scenarios', 0):,} cenários — "
         f"{METODOLOGIA_PT.get(metodologia, metodologia)}"
     )
+
+    c = comparacao_var(risk)
+    if c is not None and "erro" in c:
+        st.warning(f"Reprecificação não calculada nesta rodada ({c['erro']}). O VaR acima é o delta-gamma.")
+    elif c is not None:
+        nome = NOMES_METODO[c["outro"]]
+        st.markdown(f"**Comparação com o outro método** (mesmos cenários; o VaR acima é o "
+                    f"{NOMES_METODO[c['principal']]})")
+        col_c1, col_c2, col_c3, col_c4 = st.columns(4)
+        col_c1.metric(f"VaR 99% ({nome})", f"{c['var_outro']:,.2f}")
+        col_c2.metric(f"ES ({nome})", f"{c['es_outro']:,.2f}")
+        col_c3.metric("Reprecificação − delta-gamma", f"{c['diferenca']:+,.2f}",
+                      None if c["relativa"] is None else f"{c['relativa']:+.2%}", delta_color="off")
+        col_c4.metric("Toques na barreira", f"{c['toques']:,}")
+        if c["alerta"]:
+            st.warning(f"Os dois métodos diferem {c['relativa']:+.1%}, acima de {LIMITE_DIFERENCA_VAR:.0%}: a posição "
+                       "está não linear (perto da barreira, por exemplo) e o delta-gamma perde precisão. Prefira o VaR "
+                       "por reprecificação.")
 
     limitations = risk.get("limitations", [])
     if limitations:

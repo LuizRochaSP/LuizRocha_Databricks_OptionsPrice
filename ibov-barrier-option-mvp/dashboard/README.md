@@ -86,6 +86,12 @@ escolha: `?ativo=ibov`, `?ativo=spx` ou `?ativo=coe`.
 Os painéis comuns aos dois ativos (Resumo do Pricer, Risco & Gregas, histórico, Motor e checagens) ficam em
 `paineis.py`; as abas próprias do S&P 500, em `multiativos.py`. Sem arquivos do 07 ou do 09, elas mostram qual notebook rodar e o Desk funciona com valores de reserva.
 
+**Os dois VaR (M4 do plano de COE).** O RISK do notebook 03 grava o VaR principal em `metrics` (o método do widget
+`metodo_var`, delta-gamma por padrão) e os dois métodos em `var_comparacao`. Em Risco & Gregas, abaixo do VaR
+principal, aparecem o VaR e o ES do outro método, a diferença reprecificação − delta-gamma (em R$ e em %) e os toques
+na barreira. Acima de 5% de diferença, um aviso: a posição ficou não linear, e o delta-gamma perde precisão. RISK
+antigos, sem a comparação, mostram só o VaR principal.
+
 ### Structuring Desk (`desk.py` e `mercado.py`)
 
 - **Valores iniciais** de spot, r, q e vol: do arquivo do ativo (01 para o IBOV, 07 para o S&P 500), no prazo padrão de 6 meses (vol ATM). Sem arquivo, valores de reserva fixos. O q, antes fixo em 2%, agora é um controle.

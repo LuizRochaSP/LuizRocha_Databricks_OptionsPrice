@@ -181,15 +181,20 @@ def greeks(
         ).price
 
     ds = max(1.0, market.spot * 0.001)
+    # Gamma com choque de 1% do spot. Com 0,1%, a segunda diferença do Monte Carlo é ruído: na call down-and-out de
+    # referência (200 mil caminhos), saía -3,4e-5 contra +4,2e-6 analítico; com 1%, +4,8e-6 (B3 do plano de COE).
+    ds_gamma = max(1.0, market.spot * 0.01)
     dv = 0.001
     dr = 0.0001
     dt = min(1.0 / 365.0, contract.maturity / 4.0)
     up_s, down_s = replace(market, spot=market.spot + ds), replace(market, spot=market.spot - ds)
     base = value(market)
     p_up, p_down = value(up_s), value(down_s)
+    g_up = value(replace(market, spot=market.spot + ds_gamma))
+    g_down = value(replace(market, spot=market.spot - ds_gamma))
     return {
         "delta": (p_up - p_down) / (2.0 * ds),
-        "gamma": (p_up - 2.0 * base + p_down) / ds**2,
+        "gamma": (g_up - 2.0 * base + g_down) / ds_gamma**2,
         "vega_1pct": (value(replace(market, volatility=market.volatility + dv)) - value(replace(market, volatility=market.volatility - dv))) / (2.0 * dv) * 0.01,
         "rho_1pct": (value(replace(market, rate=market.rate + dr)) - value(replace(market, rate=market.rate - dr))) / (2.0 * dr) * 0.01,
         "theta_1day": value(market, replace(contract, maturity=contract.maturity - dt)) - base,

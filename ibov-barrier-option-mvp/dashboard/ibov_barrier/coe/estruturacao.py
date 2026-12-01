@@ -37,13 +37,14 @@ import numpy as np
 from ibov_barrier.coe.estrutura import COE, Decomposicao, TermsheetBase, _finito_positivo, _fracao, _pct
 from ibov_barrier.coe.solver import Solucao, resolver
 from ibov_barrier.coe.titulo import percentual_cdi_de_spread
-from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas
+from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas, vega_por_vencimento
 from ibov_barrier.produtos.mercado import EstadoMercado
 
 # 2 (A6): vol cotada e do pricer, regra por vencimento, cobertura; 3: limpeza dos pontos; 4: S&P 500 em reais
 # (termsheet.quanto, mercado.quanto, DV01 por moeda nas gregas); 5: custos e margem por ano de prazo (custos.base,
-# *_ao_ano, prazo_anos; decomposicao.prazo_anos e margem_ao_ano).
-SCHEMA_ESTRUTURACAO = 5
+# *_ao_ano, prazo_anos; decomposicao.prazo_anos e margem_ao_ano); 6: vega por vencimento e, nas gregas, as
+# sensibilidades do câmbio (delta, vega e correlação; B3 do plano).
+SCHEMA_ESTRUTURACAO = 6
 
 # Rubricas de custo que podem vir por ano de prazo (a margem alvo também).
 _RUBRICAS_DE_CUSTO = ("custo_distribuicao", "custo_operacional", "reservas")
@@ -105,6 +106,7 @@ class Estruturacao:
     prazo_cobertura: int | None = None
     min_pontos: int | None = None
     quanto: dict | None = None
+    vega_vencimentos: tuple[dict, ...] = ()   # vega do COE final por vencimento da superfície (só os não nulos)
 
     @property
     def termsheet_final(self) -> TermsheetBase:
@@ -139,6 +141,7 @@ class Estruturacao:
             "decomposicao_final": self.decomposicao_final.como_dict(),
             "gregas": {perna: g.como_dict() for perna, g in self.gregas.items()},
             "dv01_por_vertice": {str(int(du)): v for du, v in self.dv01_vertices.items()},
+            "vega_por_vencimento": [dict(linha) for linha in self.vega_vencimentos],
             "superficie": {"regra": "por vencimento: linear em k, plana além dos strikes; variância total linear em T",
                            "limpeza": LIMPEZA_DA_SUPERFICIE,
                            "min_pontos": self.min_pontos, "prazo_por_cobertura_du": self.prazo_cobertura,
@@ -240,8 +243,13 @@ class Estruturacao:
         linhas += ["", f"Gregas iniciais do COE {qual} (sinal do investidor; o emissor está vendido):",
                    f"  Delta: {_brl(delta)} por ponto | {_brl(delta * um_pct)} por +1% do {ativo}",
                    f"  Gamma: P&L de 2ª ordem para ±1% do {ativo}: {_brl(0.5 * gamma * um_pct ** 2)}",
-                   f"  Vega: {_brl(vega)} por +1 ponto de vol",
-                   f"  DV01 (DI pré, paralelo): {_brl(g.dv01.get(ts.moeda, 0.0))} por +1 bp"]
+                   f"  Vega: {_brl(vega)} por +1 ponto de vol"]
+        if self.vega_vencimentos:
+            soma = sum(v["vega"] for v in self.vega_vencimentos)
+            linhas.append("  Vega por vencimento (+1 ponto de vol só nele): " + " | ".join(
+                f"{v['du']} DU" + (f" ({date.fromisoformat(v['vencimento']):%d/%m/%Y})" if v.get("vencimento") else "")
+                + f" {_brl(v['vega'])}" for v in self.vega_vencimentos) + f" | soma {_brl(soma)}")
+        linhas.append(f"  DV01 (DI pré, paralelo): {_brl(g.dv01.get(ts.moeda, 0.0))} por +1 bp")
         linhas += [f"  DV01 (juros em {moeda}, paralelo): {_brl(valor)} por +1 bp" for moeda, valor in g.dv01.items()
                    if moeda != ts.moeda]
         maiores = [kv for kv in sorted(self.dv01_vertices.items(), key=lambda kv: -abs(kv[1]))[:3]
@@ -251,6 +259,12 @@ class Estruturacao:
         if g.cs01 is not None:
             linhas.append(f"  CS01 (spread do emissor): {_brl(g.cs01)} por +1 bp")
         linhas.append(f"  Theta: {_brl(g.theta)} por dia útil")
+        for par, dc in g.delta_cambio.items():
+            cambio = float(self.quanto["cambio"]) if self.quanto and self.quanto.get("par") == par else None
+            delta_pct = f"{_brl(dc * cambio * 0.01)} por +1% do câmbio" if cambio else f"{_brl(dc)} por +1 do câmbio"
+            linhas.append(f"  Câmbio ({par}): delta {delta_pct} | vega do câmbio {_brl(g.vega_cambio.get(par, 0.0))} "
+                          f"por +1 ponto de vol | correlação {ativo} x {par} "
+                          f"{_brl(g.correlacao.get(f'{ativo},{par}', 0.0))} por +0,01")
         linhas.append("  Por perna (delta por +1% | vega | DV01 | CS01): " + " ; ".join(
             f"{perna} {_brl(x.delta.get(ativo, 0.0) * um_pct)} | {_brl(x.vega.get(ativo, 0.0))} | "
             f"{_brl(x.dv01.get(ts.moeda, 0.0))} | {_brl(x.cs01 or 0.0)}" for perna, x in self.gregas.items()
@@ -429,6 +443,10 @@ def estruturar(termsheet: TermsheetBase, estado: EstadoMercado, *, preco_emissao
     coe_final = COE(final)
     pernas = {"COE": coe_final, "Título": coe_final.titulo(), "Opções": coe_final.opcoes()}
     gregas_pernas = {nome: gregas(produto, estado) for nome, produto in pernas.items()}
+    vega_vencimentos = ()
+    if hasattr(estado.ativo(final.ativo).vol, "com_choque_no_vencimento"):
+        linhas = [v for v in vega_por_vencimento(coe_final, estado, final.ativo) if abs(v["vega"]) >= 1e-6]
+        vega_vencimentos = tuple(_com_data(linhas, estado.data))
     try:
         vertices = dv01_por_vertice(coe_final, estado, final.moeda)
     except TypeError:  # curva sem vértices (CurvaPlana)
@@ -456,4 +474,4 @@ def estruturar(termsheet: TermsheetBase, estado: EstadoMercado, *, preco_emissao
                         percentual_cdi=cdi, avisos=tuple(list(avisos) + _avisos(final, estado, vols, solucao)),
                         spot=float(estado.ativo(termsheet.ativo).spot), data_mercado=estado.data,
                         cobertura=cobertura, prazo_cobertura=prazo_cobertura, min_pontos=min_pontos,
-                        quanto=_quanto(final, estado, vols))
+                        quanto=_quanto(final, estado, vols), vega_vencimentos=vega_vencimentos)

@@ -202,21 +202,26 @@ class MercadoCambio:
 
     `vol`: número ou função do prazo, `vol(prazo)`. O S&P 500 em reais usa a função: a vol do câmbio é estimada
     por ano corrido e entra no prazo do COE (DU/252) com a mesma variância total.
+    `choque_vol`: deslocamento aditivo da vol do câmbio (0,01 = 1 ponto), para a vega do câmbio (B3).
     """
 
     spot: Numero
     vol: float | Callable[[float], float]
     base: str = "USD"
     cotacao: str = "BRL"
+    choque_vol: float = 0.0
 
     def __post_init__(self):
         object.__setattr__(self, "spot", _como_numero(self.spot))
         vol_ruim = not callable(self.vol) and (not np.isfinite(self.vol) or self.vol < 0)
-        if np.any(np.asarray(self.spot) <= 0) or vol_ruim:
+        if np.any(np.asarray(self.spot) <= 0) or vol_ruim or not np.isfinite(self.choque_vol):
             raise ValueError("câmbio deve ser positivo e a vol não negativa")
 
     def vol_em(self, prazo: float) -> float:
-        return float(self.vol(prazo)) if callable(self.vol) else float(self.vol)
+        vol = (float(self.vol(prazo)) if callable(self.vol) else float(self.vol)) + float(self.choque_vol)
+        if vol < 0:
+            raise ValueError("vol do câmbio chocada ficou negativa")
+        return vol
 
     def _tamanho(self) -> int:
         return _tamanho(self.spot)
@@ -341,6 +346,19 @@ class EstadoMercado:
 
     def com_cambio(self, par: str, spot: Numero) -> "EstadoMercado":
         return replace(self, cambios={**self.cambios, par: replace(self.cambio(par), spot=spot)})
+
+    def com_choque_vol_cambio(self, par: str, choque: float) -> "EstadoMercado":
+        """Troca o deslocamento da vol do câmbio (absoluto, não acumula)."""
+        return replace(self, cambios={**self.cambios, par: replace(self.cambio(par), choque_vol=float(choque))})
+
+    def com_correlacao(self, a: str, b: str, rho: float) -> "EstadoMercado":
+        """Troca a correlação entre `a` e `b` (na chave que o estado já usa, nos dois sentidos)."""
+        chave = (b, a) if (b, a) in self.correlacoes and (a, b) not in self.correlacoes else (a, b)
+        return replace(self, correlacoes={**self.correlacoes, chave: float(rho)})
+
+    def com_vol(self, ativo: str, vol) -> "EstadoMercado":
+        """Troca a vol (número ou superfície) do ativo, mantendo o deslocamento `choque_vol`."""
+        return replace(self, ativos={**self.ativos, ativo: replace(self.ativo(ativo), vol=vol)})
 
     def com_spread(self, spread_bp: Numero) -> "EstadoMercado":
         return replace(self, spread_emissor_bp=spread_bp)

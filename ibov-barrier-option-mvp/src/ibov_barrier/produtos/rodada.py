@@ -566,6 +566,27 @@ class SuperficieVol:
         """Os vencimentos com menos de `min_pontos` pontos, fora da regra."""
         return self._descartados
 
+    def com_choque_no_vencimento(self, indice: int, choque: float) -> "SuperficieVol":
+        """Cópia com as vols do vencimento `indice` (em `vencimentos`) deslocadas de `choque` (0,01 = 1 ponto).
+
+        É o choque da vega por vencimento (B3): os outros vencimentos e a limpeza ficam como estão. Pelo índice, não
+        pelo DU, porque dois vencimentos podem ter o mesmo DU (o S&P 500 em 23/12 e 24/12).
+        """
+        from copy import copy
+        from dataclasses import replace as substituir
+
+        if not 0 <= int(indice) < len(self._vencimentos):
+            raise IndexError(f"vencimento {indice} fora da regra (0 a {len(self._vencimentos) - 1})")
+        fatias = list(self._vencimentos)
+        fatia = fatias[int(indice)]
+        vols = fatia.vols + float(choque)
+        if np.any(vols <= 0):
+            raise ValueError("vol chocada ficou negativa ou zero")
+        fatias[int(indice)] = substituir(fatia, vols=vols)
+        nova = copy(self)
+        object.__setattr__(nova, "_vencimentos", tuple(fatias))
+        return nova
+
     @property
     def prazo_maximo(self) -> float:
         """Prazo (base do ativo) do último vencimento da regra."""

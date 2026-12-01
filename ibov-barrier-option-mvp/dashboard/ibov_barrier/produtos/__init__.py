@@ -16,7 +16,7 @@ from ibov_barrier.produtos.adaptadores import (
     digital_cash,
 )
 from ibov_barrier.produtos.base import Carteira, Composicao, Fluxo, Observacao, Produto
-from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas
+from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas, vega_por_vencimento
 from ibov_barrier.produtos.mercado import (
     Curva,
     CurvaDI,
@@ -58,7 +58,7 @@ __all__ = [
     "EstadoMercado", "Fluxo", "Gregas", "MercadoAtivo", "MercadoCambio", "NoTouch", "Observacao", "OneTouch",
     "Pasta", "PastaLocal", "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
     "como_pasta", "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
-    "tempo_act365_b3", "ultima_rodada_aprovada",
+    "tempo_act365_b3", "ultima_rodada_aprovada", "vega_por_vencimento",
     "ATIVO_SPX", "PAR_QUANTO", "InsumosQuanto", "TermoSPX", "calendario_b3_longo", "conferir_curva_di",
     "curva_di_longa", "di1_do_sprd", "dias_uteis_b3", "estado_spx_brl", "insumos_quanto", "sprd_mais_recente",
 ]

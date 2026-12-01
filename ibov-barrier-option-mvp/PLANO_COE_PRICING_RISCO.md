@@ -675,6 +675,21 @@ decomposição foi conferida.
 - Converte RESULTS, VALIDATION e RISK em tabelas pandas, com as chaves `run_id`, `market` e `market_date`.
 - Serve para calibrar os fatores do B2.
 - Não exige catálogo nem warehouse. Na fase F, as tabelas Delta só gravam o que ele já monta.
+- **Implementado em 01/12/2026** (`risco/tabelas.py`, 10 testes):
+  - `ler_historico(pasta)` lê a pasta de resultados pelo protocolo `Pasta` e devolve quatro tabelas, todas com
+    `run_id`, `mercado` ("ibov", "spx", "quanto") e `market_date`: `execucoes` (uma linha por RESULTS, com a
+    validação, o SHA-256 conferido, aprovada ou não e o motivo, e o RISK do 03), `superficie`, `curva` e `quanto`.
+  - As regras de aprovação são as do `ultima_rodada_aprovada`. O Quanto não tem validação própria e conta como
+    aprovado.
+  - `diario(h, mercado)` fica com uma rodada aprovada por pregão, a mais nova (a esteira e o job das 08h repetem o
+    pregão).
+  - Um arquivo ilegível vai para `erros`, sem derrubar a leitura.
+  - **Na pasta real (Genie, 01/12):** nenhum erro de leitura.
+    - Ibovespa: 119 execuções, 98 aprovadas, **80 pregões** de 03/08 a 30/11/2026.
+    - S&P 500: 7 execuções, 6 aprovadas, 4 pregões (23/11 a 30/11).
+    - Quanto: 7 execuções, 5 pregões (20/11 a 30/11).
+    - As 21 reprovadas do Ibovespa: sem validação, RESULTS no schema 1, ou data de mercado divergente.
+    - Para o B2: o Ibovespa já tem série para calibrar; o S&P 500 e o câmbio usam o histórico do notebook 09.
 
 **B1. VaR e ES por reprecificação completa**
 - `risco/cenarios.py` gera os cenários dos fatores.
@@ -695,6 +710,42 @@ decomposição foi conferida.
     tem de bater com esse valor dentro do erro do quantil.
   - **Longe da barreira:** reprecificação e delta-gamma ficam próximas.
   - **ES ≥ VaR** e reprodutibilidade com a mesma seed.
+- **Implementado em 01/12/2026** (`risco/cenarios.py` e `risco/var.py`, 14 testes):
+  - `cenarios_spot` sorteia os mesmos spots do delta-gamma do 03 (`default_rng(seed)`, uma normal por cenário). O
+    `var_delta_gamma` daqui repete o VaR do `risk.delta_gamma_var_es` número a número.
+  - `var_reprecificacao` avalia qualquer `Produto`: direto e vetorial nos de fórmula fechada (vanilla, COE de
+    participação, Quanto); numa grade de 21 spots com PCHIP nos de Monte Carlo (com 41 pontos, o VaR muda 0,014%).
+  - Toque da barreira dentro do horizonte pela ponte browniana: knock-out tocado vale o rebate; knock-in tocado, a
+    vanilla. Integrada nos cenários, a probabilidade dá a fórmula fechada do primeiro toque. Numa carteira com
+    barreira e nos toques, `NotImplementedError` (fase C).
+  - `comparar` e `var_contrato_referencia` põem os dois métodos lado a lado. O notebook 03 ganhou o widget
+    `metodo_var` (padrão `delta_gamma`) e grava os dois em `var_comparacao` no RISK, além do `metrics` de sempre.
+- **Descoberta: o gamma de Monte Carlo do 03 é ruído.** O `pricing.greeks` usa um choque de 0,1% do spot. Na call
+  down-and-out de referência (spot 178.348, strike 155.000, barreira 140.000, 6 meses, vol 22,23%), o gamma sai
+  −3,4e-5 com 200 mil caminhos e +3,5e-5 com 20 mil; o analítico (Reiner-Rubinstein) é +4,2e-6. O VaR de 99%:
+  - exato (V_0 − V(S_1%), analítico): 5.258;
+  - reprecificação completa: 5.250 (−0,2%);
+  - delta-gamma do 03, com o gamma de MC: 5.895 (+12%).
+
+  O VaR publicado hoje fica uns 12% acima do correto. A reprecificação corrige; o gamma de MC do 03 entra no B3.
+- **Na pasta real (Genie, 01/12, pregão de 30/11, 200 mil caminhos e 252 passos):** VaR de 99% em 1 dia da call
+  down-and-out de referência.
+
+  | | Ibovespa | S&P 500 |
+  | :--- | ---: | ---: |
+  | exato (analítico) | 5.258,51 | 162,46 |
+  | reprecificação (B1) | 5.258,64 (+0,003%) | 162,11 (−0,22%) |
+  | delta-gamma com o gamma de 1% (B3) | 5.295,91 (+0,71%) | 162,89 (+0,26%) |
+  | delta-gamma publicado (gamma de 0,1%) | 5.855,12 (+11,3%) | 171,27 (+5,4%) |
+  | gamma: publicado / 1% / analítico | −3,06e-5 / +2,92e-6 / +4,22e-6 | −8,45e-5 / +2,39e-4 / +2,30e-4 |
+
+  - O delta-gamma recalculado nos cenários do B1 repetiu o publicado nos dois ativos: a comparação é cenário a cenário.
+  - A reprecificação leva uns 60 segundos por ativo no 03.
+  - No 03, uma falha na reprecificação não derruba o RISK com o padrão `delta_gamma`: o erro vai para
+    `var_comparacao`. Com `reprecificacao`, o notebook para.
+  - **Decisão de 01/12:** ficam os dois VaR. O principal (`metrics`) segue o delta-gamma, agora com o gamma de 1%;
+    a reprecificação sai ao lado todo dia. O app mostra os dois em Risco & Gregas, com a diferença e um aviso acima
+    de 5%. A troca do principal fica para quando o histórico das diferenças pedir.
 
 **B2. Fatores de risco**
 
@@ -714,6 +765,20 @@ decomposição foi conferida.
   câmbio.
 - Saem por diferenças finitas sobre a interface.
 - **Teste:** a soma dos DV01 por vértice bate com o DV01 paralelo.
+- **Implementado em 01/12/2026** (6 testes novos):
+  - **Gamma do notebook 03 corrigido:** o `pricing.greeks` passou a usar um choque de 1% do spot no gamma (o delta
+    segue com 0,1%). Na call down-and-out de referência, com 200 mil caminhos, o gamma vai de −3,4e-5 para +4,8e-6
+    (analítico +4,2e-6), e o VaR delta-gamma fica a 1,5% do exato, contra 12% antes.
+  - **Vega por vencimento:** `SuperficieVol.com_choque_no_vencimento` desloca as vols de um vencimento só, e
+    `gregas.vega_por_vencimento` choca um por vez. Num produto europeu, só os vencimentos que a regra usa no prazo
+    têm vega. A soma fica perto da vega paralela (no fixture, −66,25 contra −65,59): a vol interpolada não é linear
+    nas vols dos vizinhos.
+  - **Câmbio:** as gregas ganharam `delta_cambio`, `vega_cambio` (por ponto de vol) e `correlacao` (por +0,01). No
+    Quanto com câmbio fixo, o delta do câmbio é zero; com ρ < 0, mais vol do câmbio sobe a call, e mais correlação a
+    derruba.
+  - **DV01 por vértice:** teste da soma contra o paralelo.
+  - **Saída:** o relatório e o JSON do notebook 12 trazem a vega por vencimento e as linhas do câmbio (JSON schema
+    6); a página de COE mostra a vega por vencimento nas gregas.
 
 **B4. Explicação diária do P&L**
 
@@ -888,7 +953,7 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
-| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada |
+| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (passou em 01/12, na pasta real; falta o merge) |
 | M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
 | M7 | Hedge e simulação do hedge (D) | M2 e M4 | testes de replicação verdes |
