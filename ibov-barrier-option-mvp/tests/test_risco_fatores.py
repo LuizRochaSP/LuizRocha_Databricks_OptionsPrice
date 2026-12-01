@@ -92,10 +92,15 @@ class TestSeriesEVariacoes(unittest.TestCase):
         esperado = math.log(1.020 / 0.995) / math.sqrt(2)
         self.assertAlmostEqual(v["spot"].iloc[-1], esperado, places=12)
         self.assertAlmostEqual(v["taxa"].iloc[0], (self.s["taxa"].iloc[1] - self.s["taxa"].iloc[0]) * 1e4, places=9)
-        mesma_data = self.s.iloc[[0, 0]]
-        with self.assertRaises(ValueError):
-            variacoes(mesma_data)
+        self.assertEqual(v.attrs["fora_do_calendario"], [])
         self.assertTrue(variacoes(self.s.iloc[:1]).empty)
+        # Uma data que não é pregão da B3 (20/11/2025, Consciência Negra) sai da série e fica listada; uma data
+        # repetida conta uma vez só.
+        com_feriado = pd.concat([self.s, self.s.iloc[[0]].set_axis([pd.Timestamp("2025-11-20")])]).sort_index()
+        com_feriado = pd.concat([com_feriado, com_feriado.iloc[[0]]])
+        v2 = variacoes(com_feriado)
+        self.assertEqual(v2.attrs["fora_do_calendario"], [date(2025, 11, 20)])
+        pd.testing.assert_frame_equal(v2, v, check_like=True, check_names=False)
 
 
 @unittest.skipUnless(HAS_DEPS, "scipy ou exchange_calendars ausente")

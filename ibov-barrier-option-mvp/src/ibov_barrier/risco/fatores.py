@@ -90,22 +90,32 @@ def variacoes(series: pd.DataFrame, *, dias_uteis=None) -> pd.DataFrame:
     decimal) e da taxa (em bp), divididas por √n quando os pregões distam n dias úteis da B3.
 
     `dias_uteis(inicio, fim)`: DU em (inicio, fim]; padrão, o calendário da B3 (`dias_uteis_b3`).
+
+    Uma data de mercado que não é pregão da B3 (feriado, fim de semana) é dado errado: sai da série antes das
+    variações e fica listada em `attrs["fora_do_calendario"]`.
     """
+    from datetime import timedelta
+
     if dias_uteis is None:
         from ibov_barrier.produtos.rodada_spx import dias_uteis_b3 as dias_uteis
     s = series.sort_index()
+    s = s[~s.index.duplicated(keep="last")]
+    pregao = [dias_uteis(d.date() - timedelta(days=1), d.date()) == 1 for d in s.index]
+    fora = [d.date() for d, ok in zip(s.index, pregao) if not ok]
+    s = s[pregao]
     if len(s) < 2:
-        return pd.DataFrame(columns=["du", *FATORES])
+        vazia = pd.DataFrame(columns=["du", *FATORES])
+        vazia.attrs["fora_do_calendario"] = fora
+        return vazia
     datas = [d.date() for d in s.index]
     du = np.array([dias_uteis(a, b) for a, b in zip(datas[:-1], datas[1:])], dtype=float)
-    if np.any(du < 1):
-        raise ValueError("dois pregões do histórico na mesma data ou fora do calendário da B3")
     escala = 1.0 / np.sqrt(du)
     saida = pd.DataFrame({"du": du.astype(int),
                           "spot": np.diff(np.log(s["spot"].to_numpy(dtype=float))) * escala,
                           "vol": np.diff(s["vol"].to_numpy(dtype=float)) * escala,
                           "taxa": np.diff(s["taxa"].to_numpy(dtype=float)) * 1e4 * escala},
                          index=s.index[1:])
+    saida.attrs["fora_do_calendario"] = fora
     return saida
 
 
