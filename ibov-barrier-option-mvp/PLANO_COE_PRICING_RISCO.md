@@ -759,7 +759,7 @@ decomposição foi conferida.
 
 - **Covariância:** EWMA diária com λ = 0,94 (RiskMetrics).
 - **Relatório:** VaR por fator, VaR conjunto e efeito da diversificação.
-- **Primeira parte implementada em 01/12/2026** (Ibovespa; `risco/fatores.py`, 9 testes):
+- **Primeira parte implementada em 01/12/2026** (Ibovespa; `risco/fatores.py`, 10 testes):
   - Séries diárias do próprio histórico (B0, uma rodada aprovada por pregão), com o mercado de cada dia remontado
     por `estado_ibov`:
     - `spot`;
@@ -767,6 +767,9 @@ decomposição foi conferida.
     - `taxa` DI pré efetiva a 126 DU.
   - Variações diárias: log-retorno do spot, vol em decimal e taxa em bp. Entre pregões que distam n dias úteis (dia
     sem rodada aprovada), a variação entra dividida por √n.
+  - Dado ruim não para a análise: uma data de mercado fora do calendário da B3 sai da série
+    (`attrs["fora_do_calendario"]`), e um pregão cujo mercado não se remonta também (`attrs["descartadas"]`, com o
+    motivo). Na pasta real, as rodadas de 21 a 24/09/2026 têm a curva com menos de 2 vértices válidos.
   - `covariancia_ewma` (λ = 0,94, começando pela covariância das 10 primeiras variações); `cenarios_fatores` sorteia
     a normal multivariada no horizonte.
   - `var_fatores` reprecifica o COE com cada fator sozinho e com os três juntos: o spot por `com_spot`, a vol por

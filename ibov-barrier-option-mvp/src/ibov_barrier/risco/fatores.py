@@ -65,14 +65,21 @@ def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_d
     """Uma linha por pregão (a rodada aprovada mais nova): spot, vol ATM e taxa DI pré efetiva nos prazos pedidos.
 
     `historico` pode ser o completo ou já o `diario(h, "ibov")`.
+
+    Um pregão cujo mercado não se remonta (a curva das rodadas de 21 a 24/09/2026, na transição do schema, tem menos
+    de 2 vértices válidos) sai da série e fica em `attrs["descartadas"]`, com o motivo: nas variações, vira buraco.
     """
     from ibov_barrier.produtos.rodada import estado_ibov
     from ibov_barrier.risco.tabelas import diario
 
     dia = diario(historico, "ibov")
-    linhas = []
+    linhas, descartadas = [], []
     for run_id, data in zip(dia.execucoes["run_id"], dia.execucoes["market_date"]):
-        estado = estado_ibov(objetos_da_execucao(dia, run_id))
+        try:
+            estado = estado_ibov(objetos_da_execucao(dia, run_id))
+        except ValueError as exc:  # dado da rodada (curva ou superfície) que não monta um mercado
+            descartadas.append({"market_date": pd.Timestamp(data), "run_id": run_id, "motivo": str(exc)})
+            continue
         mercado = estado.ativo("IBOV")
         prazo_vol = prazo_vol_du / DU_ANO
         superficie = mercado.vol
@@ -81,7 +88,7 @@ def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_d
         linhas.append({"market_date": pd.Timestamp(data), "run_id": run_id, "spot": float(mercado.spot),
                        "vol": float(vol), "taxa": taxa})
     serie = pd.DataFrame(linhas, columns=["market_date", "run_id", "spot", "vol", "taxa"]).set_index("market_date")
-    serie.attrs.update(prazo_vol_du=int(prazo_vol_du), prazo_taxa_du=int(prazo_taxa_du))
+    serie.attrs.update(prazo_vol_du=int(prazo_vol_du), prazo_taxa_du=int(prazo_taxa_du), descartadas=descartadas)
     return serie
 
 

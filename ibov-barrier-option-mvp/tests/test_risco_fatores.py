@@ -75,6 +75,29 @@ class TestSeriesEVariacoes(unittest.TestCase):
         with self.assertRaises(KeyError):
             objetos_da_execucao(self.h, "20990101_000000")
 
+    def test_pregao_com_curva_degenerada_sai_da_serie(self):
+        # Como as rodadas de 21 a 24/09/2026: a curva sem q (NaN) não tem 2 vértices válidos.
+        with tempfile.TemporaryDirectory() as tmp:
+            for p in PREGOES:
+                _gravar(Path(tmp), *p)
+            from ibov_barrier.results_bundle import read_bundle
+
+            run_id = "20261121_210000"
+            caminho = Path(tmp) / f"RESULTS_superficieVol_{run_id}.csv"
+            objetos = read_bundle(caminho)
+            objetos["curve"]["q_cont"] = np.nan
+            write_bundle(caminho, objetos)
+            validacao = Path(tmp) / f"VALIDATION_superficieVol_{run_id}.json"
+            dados = json.loads(validacao.read_text(encoding="utf-8"))
+            dados["results_sha256"] = hashlib.sha256(caminho.read_bytes()).hexdigest()
+            validacao.write_text(json.dumps(dados), encoding="utf-8")
+            s = series_diarias(ler_historico(tmp))
+        self.assertEqual(len(s), 3)
+        self.assertEqual([d["run_id"] for d in s.attrs["descartadas"]], [run_id])
+        self.assertIn("pelo menos 2 vértices", s.attrs["descartadas"][0]["motivo"])
+        self.assertEqual(variacoes(s)["du"].tolist(), [2, 2])  # 25/11 vira buraco: 24 -> 26 e 26 -> 28
+        self.assertEqual(self.s.attrs["descartadas"], [])
+
     def test_series_seguem_os_choques(self):
         s = self.s
         self.assertEqual(len(s), 4)
