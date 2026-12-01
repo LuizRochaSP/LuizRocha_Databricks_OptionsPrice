@@ -145,6 +145,48 @@ class CurvaDI:
         return self
 
 
+@dataclass(frozen=True)
+class CurvaChocada:
+    """Uma curva com a taxa zero efetiva deslocada de `bp` em todos os prazos (B2 do plano de COE).
+
+    `bp` pode ser um vetor de cenários: é assim que o VaR conjunto choca a curva DI ao mesmo tempo que o spot e a vol.
+    Com `bp` = 0, devolve exatamente a curva `base`. O deslocamento é o da taxa zero no prazo de cada fluxo, não o de
+    cada vértice antes da interpolação (`CurvaDI.deslocar`); a diferença é de segunda ordem.
+    """
+
+    base: object
+    bp: Numero = 0.0
+
+    def __post_init__(self):
+        object.__setattr__(self, "bp", _como_numero(self.bp))
+        if not np.all(np.isfinite(self.bp)):
+            raise ValueError("deslocamento deve ser finito")
+
+    def _zero(self, prazo: float) -> float:
+        df = float(np.asarray(self.base.fator_desconto(prazo)))
+        return df ** (-1.0 / prazo) - 1.0
+
+    def taxa_em(self, prazo: float) -> Numero:
+        efetiva = np.expm1(np.asarray(self.base.taxa_em(prazo), dtype=float)) + np.asarray(self.bp) * 1e-4
+        return _como_numero(np.log1p(efetiva))
+
+    def fator_desconto(self, prazo: float) -> Numero:
+        if prazo <= 0:
+            return np.ones(_tamanho(self.bp)) if _vetorial(self.bp) else 1.0
+        if not np.any(self.bp):
+            return self.base.fator_desconto(prazo)
+        return _como_numero((1.0 + self._zero(prazo) + np.asarray(self.bp) * 1e-4) ** (-prazo))
+
+    def deslocar(self, bp: float) -> "CurvaChocada":
+        return CurvaChocada(self.base, self.bp + bp)
+
+    def _tamanho(self) -> int:
+        return _tamanho(self.bp)
+
+    def _cenario(self, i: int) -> "CurvaChocada":
+        return CurvaChocada(self.base, _indice(self.bp, i))
+
+
 def _tamanho_curva(curva) -> int:
     return curva._tamanho() if hasattr(curva, "_tamanho") else 1
 
@@ -287,6 +329,7 @@ class EstadoMercado:
         campos = [a.spot for a in self.ativos.values()] + [a.choque_vol for a in self.ativos.values()]
         campos += [c.spot for c in self.cambios.values()] + [self.spread_emissor_bp]
         campos += [c.taxa for c in self.curvas.values() if isinstance(c, CurvaPlana)]
+        campos += [c.bp for c in self.curvas.values() if isinstance(c, CurvaChocada)]
         return any(_vetorial(x) for x in campos)
 
     def cenario(self, i: int) -> "EstadoMercado":

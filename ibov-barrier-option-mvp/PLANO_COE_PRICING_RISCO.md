@@ -759,6 +759,21 @@ decomposição foi conferida.
 
 - **Covariância:** EWMA diária com λ = 0,94 (RiskMetrics).
 - **Relatório:** VaR por fator, VaR conjunto e efeito da diversificação.
+- **Primeira parte implementada em 01/12/2026** (Ibovespa; `risco/fatores.py`, 9 testes):
+  - Séries diárias do próprio histórico (B0, uma rodada aprovada por pregão), com o mercado de cada dia remontado
+    por `estado_ibov`:
+    - `spot`;
+    - `vol` ATM no forward a 63 DU, pela regra da vol do COE;
+    - `taxa` DI pré efetiva a 126 DU.
+  - Variações diárias: log-retorno do spot, vol em decimal e taxa em bp. Entre pregões que distam n dias úteis (dia
+    sem rodada aprovada), a variação entra dividida por √n.
+  - `covariancia_ewma` (λ = 0,94, começando pela covariância das 10 primeiras variações); `cenarios_fatores` sorteia
+    a normal multivariada no horizonte.
+  - `var_fatores` reprecifica o COE com cada fator sozinho e com os três juntos: o spot por `com_spot`, a vol por
+    deslocamento paralelo e a taxa por `CurvaChocada` (deslocamento paralelo da taxa zero, aceita vetor de cenários).
+    A saída traz o VaR e o ES por fator, a soma dos isolados, o conjunto e a diversificação.
+  - Só fórmula fechada por enquanto (o COE de participação). Faltam o S&P 500 e o câmbio (séries do notebook 09), o
+    spread do emissor e os choques de vol e de curva por prazo.
 
 **B3. Gregas do COE**
 - Delta, gamma, vega por prazo, theta, DV01 por vértice, sensibilidade ao spread do emissor (CS01) e delta de

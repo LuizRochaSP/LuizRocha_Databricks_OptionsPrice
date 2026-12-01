@@ -254,3 +254,54 @@ def var_contrato_referencia(market, contract, *, delta: float, gamma: float, pat
              "diferenca_var": cheio.var - taylor.var,
              "diferenca_var_relativa": (cheio.var / taylor.var - 1.0) if taylor.var > 0 else None}
     return bloco, cheio, taylor
+
+
+def var_fatores(produto: Produto, estado: EstadoMercado, cenarios, *, confianca: float = CONFIANCA,
+                moeda: str = "BRL") -> tuple[pd.DataFrame, dict]:
+    """VaR e ES por reprecificação completa com os fatores conjuntos (B2): cada fator sozinho, a soma dos isolados, o
+    conjunto e o efeito da diversificação (soma − conjunto).
+
+    `cenarios`: `CenariosFatores`. O spot vai por `com_spot`, a vol por `com_choque_vol` (deslocamento paralelo da
+    superfície) e a taxa por `CurvaChocada` (deslocamento paralelo da taxa zero). Só produtos de fórmula fechada (o COE
+    de participação, vanilla, Quanto): Monte Carlo com três fatores fica para depois.
+    """
+    from ibov_barrier.produtos.mercado import CurvaChocada
+
+    if any(isinstance(f, _MonteCarlo) for f in _folhas(produto)):
+        raise NotImplementedError("VaR de fatores conjuntos em produto de Monte Carlo: depois do B2")
+    if estado.vetorial:
+        raise ValueError("o estado base deve ser escalar")
+    ativo = cenarios.ativo
+    mercado = estado.ativo(ativo)
+    if not math.isclose(float(mercado.spot), cenarios.spot, rel_tol=1e-12):
+        raise ValueError(f"os cenários partem do spot {cenarios.spot}, e o estado tem {float(mercado.spot)}")
+    base = float(produto.valor(estado))
+    zeros = np.zeros(cenarios.n)
+
+    def reavaliar(com: set[str]) -> np.ndarray:
+        e = estado
+        if "spot" in com:
+            e = e.com_spot(ativo, cenarios.spots())
+        if "vol" in com and "vol" in cenarios.fatores:
+            e = e.com_choque_vol(ativo, float(mercado.choque_vol) + cenarios.choques["vol"])
+        if "taxa" in com and "taxa" in cenarios.fatores:
+            e = e.com_curva(moeda, CurvaChocada(estado.curva(moeda), cenarios.choques["taxa"]))
+        valores = np.asarray(produto.valor(e), dtype=float)
+        return valores if valores.shape == (cenarios.n,) else zeros + valores
+
+    linhas, resultados = [], {}
+    for fator in cenarios.fatores:
+        r = _resultado(fator, reavaliar({fator}) - base, confianca, base, f"só o fator {fator}")
+        resultados[fator] = r
+        linhas.append({"fator": fator, "var": r.var, "es": r.es})
+    soma_var = sum(r.var for r in resultados.values())
+    soma_es = sum(r.es for r in resultados.values())
+    conjunto = _resultado("conjunto", reavaliar(set(cenarios.fatores)) - base, confianca, base,
+                          "fatores conjuntos (normal multivariada, covariância EWMA)")
+    resultados["conjunto"] = conjunto
+    linhas += [{"fator": "soma dos isolados", "var": soma_var, "es": soma_es},
+               {"fator": "conjunto", "var": conjunto.var, "es": conjunto.es},
+               {"fator": "diversificação", "var": conjunto.var - soma_var, "es": conjunto.es - soma_es}]
+    tabela = pd.DataFrame(linhas)
+    tabela.attrs.update(valor_base=base, cenarios=cenarios.descricao(), confianca=confianca)
+    return tabela, resultados

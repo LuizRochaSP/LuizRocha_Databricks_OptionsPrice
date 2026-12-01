@@ -309,7 +309,8 @@ No mesmo dia, as melhorias de tela da página de COE trouxeram mais 3: 1 em `tes
 
 Na branch `feature/coe-pricing-risco`, a fase B (risco por reprecificação: B0, B1 e B3) trouxe mais 30: 10 em
 `test_risco_tabelas.py`, 16 em `test_risco_var.py`, 5 em `test_risco_gregas.py` e 1 em `test_pricing.py` (o gamma com
-choque de 1%); e 1 em `test_dashboard_app.py` (os dois VaR no app). O total vai a 574.
+choque de 1%); e 1 em `test_dashboard_app.py` (os dois VaR no app). O total vai a 574. A primeira parte do B2
+(fatores do Ibovespa, covariância EWMA e VaR por fator) trouxe mais 9, em `test_risco_fatores.py`: 583.
 
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
@@ -342,6 +343,7 @@ choque de 1%); e 1 em `test_dashboard_app.py` (os dois VaR no app). O total vai 
 | `test_risco_tabelas.py` | 10 | leitor do histórico (B0): tabelas da pasta de resultados, regras de aprovação, uma rodada por pregão, erros sem derrubar a leitura |
 | `test_risco_var.py` | 16 | VaR por reprecificação (B1): mesmos cenários do delta-gamma, vanilla com resposta exata, grade PCHIP, toque da barreira pela ponte browniana, COE, contrato de referência do 03 e a célula do 03 (falha sem derrubar o RISK) |
 | `test_risco_gregas.py` | 5 | gregas do COE (B3): vega por vencimento, câmbio no Quanto, soma dos DV01 por vértice, relatório e JSON |
+| `test_risco_fatores.py` | 9 | fatores do Ibovespa (B2): mercado remontado das tabelas, séries diárias, variações com buraco no calendário, covariância EWMA, cenários conjuntos, curva chocada e VaR por fator com a diversificação |
 | `test_markets_ibov.py` | 6 | adaptador IBOV contra as próprias células do notebook 01 |
 | `test_credentials.py` | 6 | chave da ThetaData: ordem das fontes, nunca exposta em log |
 | `test_b3_arquivos.py` | 5 | ZIP da B3 truncado não passa por "já baixado" |

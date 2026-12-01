@@ -19,6 +19,7 @@ from ibov_barrier.produtos.base import Carteira, Composicao, Fluxo, Observacao, 
 from ibov_barrier.produtos.gregas import Gregas, dv01_por_vertice, gregas, vega_por_vencimento
 from ibov_barrier.produtos.mercado import (
     Curva,
+    CurvaChocada,
     CurvaDI,
     CurvaPlana,
     EstadoMercado,
@@ -54,7 +55,7 @@ from ibov_barrier.produtos.rodada_spx import (
 )
 
 __all__ = [
-    "BarreiraSimples", "CallSpread", "Carteira", "Composicao", "Curva", "CurvaDI", "CurvaPlana", "Digital",
+    "BarreiraSimples", "CallSpread", "Carteira", "Composicao", "Curva", "CurvaChocada", "CurvaDI", "CurvaPlana", "Digital",
     "EstadoMercado", "Fluxo", "Gregas", "MercadoAtivo", "MercadoCambio", "NoTouch", "Observacao", "OneTouch",
     "Pasta", "PastaLocal", "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
     "como_pasta", "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
