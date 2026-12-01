@@ -87,6 +87,9 @@ REGRA_DEPOIS_DO_ULTIMO = "depois do último vencimento (vol plana em T)"
 # O RESULTS grava o T com 10 casas (138/365 vira 0,3780821918), e o T calculado pelo calendário difere disso em
 # até 5e-11. Vencimentos distam pelo menos um dia (0,0027), então 1e-9 junta os dois sem confundir vencimentos.
 _TOL_T = 1e-9
+# Para o rótulo da regra, menos de um dia antes do primeiro ou depois do último vencimento é o próprio vencimento: o
+# S&P 500 vence de manhã (AM), algumas horas antes do fim do prazo do COE na mesma data. A vol já é a do vencimento.
+_TOL_ROTULO_T = 1 / 365
 _TOL_K = 1e-12
 _TOL_CALL = 1e-12  # em fração do forward
 
@@ -507,9 +510,9 @@ class SuperficieVol:
         vs = self._vencimentos
         usados = self.vencimentos_usados(t)
         notas = []
-        if t < vs[0].t - _TOL_T:
+        if t < vs[0].t - _TOL_ROTULO_T:
             notas.append(REGRA_ANTES_DO_PRIMEIRO)
-        elif t > vs[-1].t + _TOL_T:
+        elif t > vs[-1].t + _TOL_ROTULO_T:
             notas.append(REGRA_DEPOIS_DO_ULTIMO)
         if len(usados) == 1:
             vol = usados[0].vol(k)

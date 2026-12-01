@@ -494,11 +494,14 @@ def controle_spx(b, spx_path, pricing):
         st.info("Esta execução ainda não foi validada pelo notebook 11 (ou reprovou: com FAIL ele não grava a "
                 "evidência).")
     else:
-        c = st.columns(4)
-        c[0].metric("Decisão", val.get("decision", "—"))
-        c[1].metric("PASS", val.get("pass_count", 0))
-        c[2].metric("WARN", val.get("warn_count", 0))
-        c[3].metric("FAIL", val.get("fail_count", 0))
+        decisao = str(val.get("decision", "—"))
+        faixa = (st.error if val.get("fail_count", 0) or "REPROV" in decisao.upper()
+                 else st.warning if val.get("warn_count", 0) else st.success)
+        faixa(f"Decisão: **{decisao}**")
+        c = st.columns(3)
+        c[0].metric("PASS", val.get("pass_count", 0))
+        c[1].metric("WARN", val.get("warn_count", 0))
+        c[2].metric("FAIL", val.get("fail_count", 0))
         checks = pd.DataFrame(val.get("checks") or val.get("warnings") or [])
         if not checks.empty:
             st.dataframe(checks, use_container_width=True, hide_index=True)
@@ -756,6 +759,7 @@ with tab2:
                 fig_smile = px.line(
                     smile_filtered.sort_values(k_col),
                     x=k_col, y=v_col, color=group_col, markers=True,
+                    category_orders={group_col: sorted(smile_filtered[group_col].unique().tolist())},
                     title="Smile de Volatilidade Implícita por Vencimento",
                     labels={k_col: "Log-moneyness ln(K/F)", v_col: "IV", group_col: "Vencimento"},
                 )
