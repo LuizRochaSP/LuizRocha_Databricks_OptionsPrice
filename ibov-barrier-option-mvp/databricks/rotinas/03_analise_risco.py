@@ -15,6 +15,10 @@
 # MAGIC
 # MAGIC Parâmetro `ativo`: `ibov` (padrão; RESULTS do 01 aprovado pelo 02) ou `spx` (RESULTS do 07 aprovado
 # MAGIC pelo 11, data de mercado no calendário da NYSE). O cálculo é o mesmo para os dois.
+# MAGIC
+# MAGIC Parâmetro `metodo_var`: `delta_gamma` (padrão, o VaR de sempre) ou `reprecificacao` (B1 do plano de COE).
+# MAGIC Os dois são calculados nos mesmos cenários e gravados lado a lado em `var_comparacao`; o parâmetro só
+# MAGIC escolhe qual vai para `metrics`.
 
 # COMMAND ----------
 
@@ -28,6 +32,9 @@ RISK_ANNUAL_DRIFT = 0.0
 # Ativo: ibov (job opcoes-pipeline-ibov, sem parâmetro) ou spx (job opcoes-pipeline-spx)
 dbutils.widgets.dropdown("ativo", "ibov", ["ibov", "spx"], "Ativo")
 ATIVO = dbutils.widgets.get("ativo")
+# Método do VaR em metrics: delta_gamma (padrão até a validação da reprecificação) ou reprecificacao.
+dbutils.widgets.dropdown("metodo_var", "delta_gamma", ["delta_gamma", "reprecificacao"], "Método do VaR")
+METODO_VAR = dbutils.widgets.get("metodo_var")
 PREFIXO = {"ibov": "superficieVol", "spx": "spx_superficie"}[ATIVO]
 BOLSA = {"ibov": "B3", "spx": "NYSE"}[ATIVO]
 VALIDADOR = {"ibov": "02", "spx": "11"}[ATIVO]
@@ -204,6 +211,36 @@ print(f"✓ Expected Shortfall: {risk_result.expected_shortfall:,.2f}")
 
 # COMMAND ----------
 
+# DBTITLE 1,VaR por reprecificação completa e comparação com o delta-gamma (B1 do plano de COE)
+from dataclasses import replace
+
+from ibov_barrier.risco import var_contrato_referencia
+
+var_comparacao, var_cheio, var_taylor = var_contrato_referencia(
+    market, contract, delta=risk_result.delta, gamma=risk_result.gamma,
+    paths=int(simulation["paths"]), steps=int(simulation["steps"]), seed=int(simulation["seed"]),
+    monitoring=str(simulation["monitoring"]), horizon_days=RISK_HORIZON_DAYS,
+    confidence_level=RISK_CONFIDENCE_LEVEL, scenarios=RISK_SCENARIOS, risk_seed=RISK_SEED,
+    annual_drift=RISK_ANNUAL_DRIFT, ativo=ATIVO.upper(),
+)
+# Os cenários são os mesmos: o delta-gamma daqui tem de repetir o VaR de sempre.
+if abs(var_taylor.var - risk_result.var) > 1e-9 * max(1.0, abs(risk_result.var)):
+    raise AssertionError(f"Delta-gamma da comparação ({var_taylor.var}) difere do VaR do 03 ({risk_result.var}).")
+if var_cheio.es + 1e-12 < var_cheio.var:
+    raise AssertionError("Expected Shortfall da reprecificação inferior ao VaR.")
+display(pd.DataFrame([var_comparacao["delta_gamma"], var_comparacao["reprecificacao"]]))
+print(f"✓ {var_comparacao['cenarios']}")
+print(f"✓ VaR por reprecificação: {var_cheio.var:,.2f} | delta-gamma: {var_taylor.var:,.2f} | diferença "
+      f"{var_comparacao['diferenca_var']:+,.2f}")
+
+if METODO_VAR == "reprecificacao":
+    risk_result = replace(risk_result, var=var_cheio.var, expected_shortfall=var_cheio.es,
+                          pnl_mean=var_cheio.pnl_medio, pnl_std=var_cheio.pnl_desvio,
+                          methodology=f"reprecificação completa: {var_cheio.avaliacao}")
+    print("✓ metrics usa a reprecificação completa (metodo_var=reprecificacao).")
+
+# COMMAND ----------
+
 # DBTITLE 1,Ressalvas herdadas do notebook 02
 warnings_table = pd.DataFrame(validation.get("warnings", []))
 if warnings_table.empty:
@@ -227,10 +264,15 @@ risk_payload = {
     "validation_decision": barrier_validation["decision"],
     "validation_warn_count": int(barrier_validation["warn_count"]),
     "metrics": asdict(risk_result),
+    "metodo_var": METODO_VAR,
+    "var_comparacao": var_comparacao,
     "limitations": [
-        "VaR e ES model-based por aproximação delta-gamma do risco de spot.",
+        ("VaR e ES model-based por aproximação delta-gamma do risco de spot." if METODO_VAR == "delta_gamma" else
+         "VaR e ES model-based por reprecificação completa no risco de spot (grade de spots e PCHIP, toque da "
+         "barreira dentro do horizonte pela ponte browniana)."),
         "Não inclui choques conjuntos de volatilidade e curva de juros.",
-        "A aproximação pode perder precisão perto da barreira.",
+        "var_comparacao traz os dois métodos nos mesmos cenários; o delta-gamma pode perder precisão perto da "
+        "barreira.",
     ],
 }
 risk_path.write_text(json.dumps(risk_payload, ensure_ascii=False, indent=2), encoding="utf-8")

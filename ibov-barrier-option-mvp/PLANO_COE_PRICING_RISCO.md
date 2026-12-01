@@ -705,6 +705,24 @@ decomposição foi conferida.
     tem de bater com esse valor dentro do erro do quantil.
   - **Longe da barreira:** reprecificação e delta-gamma ficam próximas.
   - **ES ≥ VaR** e reprodutibilidade com a mesma seed.
+- **Implementado em 01/12/2026** (`risco/cenarios.py` e `risco/var.py`, 14 testes):
+  - `cenarios_spot` sorteia os mesmos spots do delta-gamma do 03 (`default_rng(seed)`, uma normal por cenário). O
+    `var_delta_gamma` daqui repete o VaR do `risk.delta_gamma_var_es` número a número.
+  - `var_reprecificacao` avalia qualquer `Produto`: direto e vetorial nos de fórmula fechada (vanilla, COE de
+    participação, Quanto); numa grade de 21 spots com PCHIP nos de Monte Carlo (com 41 pontos, o VaR muda 0,014%).
+  - Toque da barreira dentro do horizonte pela ponte browniana: knock-out tocado vale o rebate; knock-in tocado, a
+    vanilla. Integrada nos cenários, a probabilidade dá a fórmula fechada do primeiro toque. Numa carteira com
+    barreira e nos toques, `NotImplementedError` (fase C).
+  - `comparar` e `var_contrato_referencia` põem os dois métodos lado a lado. O notebook 03 ganhou o widget
+    `metodo_var` (padrão `delta_gamma`) e grava os dois em `var_comparacao` no RISK, além do `metrics` de sempre.
+- **Descoberta: o gamma de Monte Carlo do 03 é ruído.** O `pricing.greeks` usa um choque de 0,1% do spot. Na call
+  down-and-out de referência (spot 178.348, strike 155.000, barreira 140.000, 6 meses, vol 22,23%), o gamma sai
+  −3,4e-5 com 200 mil caminhos e +3,5e-5 com 20 mil; o analítico (Reiner-Rubinstein) é +4,2e-6. O VaR de 99%:
+  - exato (V_0 − V(S_1%), analítico): 5.258;
+  - reprecificação completa: 5.250 (−0,2%);
+  - delta-gamma do 03, com o gamma de MC: 5.895 (+12%).
+
+  O VaR publicado hoje fica uns 12% acima do correto. A reprecificação corrige; o gamma de MC do 03 entra no B3.
 
 **B2. Fatores de risco**
 
