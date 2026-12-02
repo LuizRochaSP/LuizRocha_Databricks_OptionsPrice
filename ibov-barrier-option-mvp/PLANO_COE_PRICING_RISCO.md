@@ -987,6 +987,194 @@ $$
     - no COE Quanto, o câmbio não explica nada;
     - nos 4 pregões sintéticos, os resíduos ficam de 1% a 3% do P&L.
   - `fatores.estados_diarios` monta o mercado de cada pregão. O `series_diarias` passou a usá-lo.
+- **Rodada no histórico real em 02/12/2026** (Genie; Pull de `dc2d3f6` para `0a0a71b`; 33 s). O COE de
+  participação emitido a cada dia no spot do dia (108 DU, 64,66%, cap 20%, R$ 1 milhão), em 77 pregões (03/08 a
+  01/12; 4 descartados), dá 76 pares, sem erro. Dias de evento: 05/10, 26/10, 27/10, 19/11 e 26/11.
+
+  | Resíduo | Todos: média (R$) | Todos: fração do P&L | Todos: explicado | Sem eventos (71): média (R$) | Sem eventos: fração | Sem eventos: explicado |
+  | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Taylor | 2.350 | 49,8% | 84,4% | 2.139 | 59,6% | 60,6% |
+  | Por fator | 2.395 | 50,7% | 83,0% | 2.118 | 59,0% | 61,2% |
+  | Forma | 2.337 | 49,5% | 83,0% | 2.093 | 58,3% | 61,9% |
+
+  - **Termos médios sem os dias de evento (R$):** P&L 3.589; delta 2.631; vega 501; theta 371; taxa 68; gamma 18;
+    spread 0 (constante).
+  - **O critério do M5 não passou.** Eu esperava resíduos abaixo de 5% do P&L e mais de 99% da variância explicada.
+  - **Leitura:**
+    - Os três resíduos são quase iguais, então o problema não está nas gregas nem nos termos cruzados. É um
+      componente do mercado que os fatores juntos não reproduzem.
+    - Os maiores resíduos vêm em pares de sinal trocado, em dias seguidos:
+      - 26/11 +13,2 mil e 27/11 −11,4 mil;
+      - 30/11 +6,4 mil e 01/12 −6,2 mil;
+      - 15/10 +4,7 mil e 16/10 −4,8 mil.
+
+      É a assinatura de um ruído de nível no mercado de um dia, que volta no dia seguinte.
+    - 27/11 é o caso mais limpo. O spot andou −0,13%, a vol −0,89 ponto e a taxa −11,6 bp; as gregas explicam
+      −308, e o P&L foi −11.781.
+  - **Suspeitos:**
+    - **Principal:** o dividend yield q. O 01 o tira do IND futuro contra o spot (q = r − ln(F/S)/T), e nem o B2
+      nem o B4 o têm como fator.
+      - Neste COE, 1 ponto de q ao ano move o valor em ~1,4 mil (delta × S × T).
+      - O resíduo de 27/11 pede ~8 pontos de q.
+    - **Secundário:** a vol no strike do cap (120%), que o deslocamento paralelo não vê.
+  - **Teste do diagnóstico.** Nos dados sintéticos com ruído de 1% ao ano no q, o diagnóstico reproduz a assinatura:
+    - os três resíduos iguais;
+    - autocorrelação de −0,5;
+    - o q explica 99,8% do `residuo_forma`.
+  - **Próximo passo:** um diagnóstico só de leitura, sem Pull. Ele troca cada componente do mercado inteiro (q,
+    superfície, curva) e mede quanto do `residuo_forma` cada um explica.
+- **Diagnóstico em 02/12/2026** (Genie, sem Pull, 34 s). Cada componente do mercado foi trocado inteiro, de ontem
+  para hoje, a partir do estado do theta. A troca de tudo junto refaz o P&L (maior |fecho| = 0,000000 R$).
+
+  | Componente | Todos: média (R$) | Todos: explica | Sem eventos: média (R$) | Sem eventos: explica |
+  | :--- | ---: | ---: | ---: | ---: |
+  | q (dividendos) | 349 | 11% | 291 | 6% |
+  | Forma da superfície | 2.262 | 94% | 2.031 | 98% |
+  | Forma da curva | 0 | 0% | 0 | 0% |
+  | Os três | 2.333 | 96% | 2.086 | 99,8% |
+
+  - **Errei o suspeito.** O q no prazo de 108 DU varia pouco: mediana de 0,64%, desvio robusto diário de 29 bp; ele
+    responde por ~10% do resíduo. O q de prazos de poucos dias pula muito (−6,7% a 3 DU em 26/11), mas isso não
+    chega aos 108 DU.
+  - **A causa é a forma da superfície, nos strikes do produto.**
+    - A vol no cap (120% do spot, 108 DU) volta no dia seguinte: autocorrelação de −0,52.
+    - Assinatura: num dia de alta forte, a vol sobe no strike do COE (lado das puts) e cai no cap (lado das calls);
+      num dia de queda, o contrário.
+
+      | Dia | Spot | Vol no strike | Vol no cap |
+      | :--- | ---: | ---: | ---: |
+      | 26/11 | +6,07% | +3,65 | −4,05 |
+      | 27/11 (dia seguinte) | −0,13% | −4,33 | +3,95 |
+      | 26/10 | −13,88% | −5,50 | +2,43 |
+      | 05/10 | +7,70% | | −7,64 |
+      | 20/10 | +1,57% | | −3,75 |
+  - **Hipótese: preços fora de sincronia.**
+    - O 01 usa o mid do fechamento quando o bid e o ask são válidos; senão, o último negócio. Só entram opções com
+      pelo menos um negócio no dia.
+    - Num dia de movimento forte, um último negócio feito antes do movimento dá, contra o spot do fechamento, vol
+      baixa nas calls e alta nas puts, se o dia foi de alta (o contrário, se foi de queda).
+  - **Leitura:**
+    - A explicação do B4 está certa.
+    - O P&L "real" carrega o ruído da marcação da superfície do IBOV nos strikes do produto.
+    - A correção é na regra de entrada da superfície. Ela muda o preço do COE, então antes vem um teste.
+- **Teste das regras de entrada da superfície** (prompt `PROMPT_GENIE_B4_superficie_2026-12-02.md`, só leitura).
+  - **Como funciona:** o mercado de cada pregão é remontado do RESULTS com cinco regras: a atual, só mid,
+    negócios ≥ 5, ajuste quadrático por vencimento e só mid com o ajuste.
+  - **O que compara:**
+    - os resíduos do B4;
+    - a correlação de Spearman e a distância KS entre o P&L dos fatores e o P&L real (as métricas do teste de
+      atribuição de P&L do FRTB);
+    - o valor do COE na emissão contra a regra atual;
+    - os pontos que fazem a vol do cap nos dias de choque.
+- **Resultado do teste das regras em 02/12/2026** (Genie, sem Pull, 54 s, 77 pregões).
+  - **Quase não há mid.** 7.816 dos 7.890 pontos são "last" (99%) e só 74 são mid. A mediana é de 2 negócios por
+    ponto, e um quarto dos pontos tem 1 negócio só.
+
+    | Regra | Pregões | Fração do P&L (todos) | Spearman | KS | Fração (sem eventos) | COE: diferença média (R$) |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Atual | 77 | 49,5% | 0,850 | 0,079 | 58,3% | 0 |
+    | Só mid | 4 | — | — | — | — | — |
+    | Negócios ≥ 5 | 76 | 68,3% | 0,675 | 0,147 | 73,1% | +625 |
+    | Quadrática por vencimento | 77 | 49,2% | 0,831 | 0,092 | 56,5% | −169 |
+
+  - **Leitura:**
+    - A regra "só mid" não existe na prática, porque o boletim da B3 quase nunca traz o bid e o ask de fechamento
+      das opções do IBOV. Os pontos dos dias de choque são todos "last", quase todos com 1 ou 2 negócios. A hipótese
+      dos preços fora de sincronia continua a melhor, mas não se corrige trocando a origem do preço.
+    - Cortar por negócios piora: sobram menos pontos, e o cap sai de mais longe.
+    - O ajuste quadrático por vencimento não muda nada. O vencimento que faz o prazo de 107 DU tem de 3 a 6 pontos,
+      e a parábola passa por eles.
+  - **A causa de fundo é a superfície rala no prazo do COE.**
+    - Em 61 dos 77 pregões, o cap (120%) fica além do último strike com dados. A vol do cap é, então, a do último
+      ponto de call, estendida plana.
+    - O prazo de 107 DU sai de um vencimento só, estendido no prazo. Foi o de 75 DU em 23/10, o de 35 DU em 26/10
+      (os mais longos ficaram com menos de 3 pontos) e os de 91 a 93 DU no fim de novembro.
+    - Esse vencimento tem de 3 a 6 pontos fora do dinheiro, quase todos com 1 negócio. É o que faz o cap pular 4
+      pontos e voltar no dia seguinte:
+      - em 26/11, as calls de 92 DU tinham vol de 14% a 17,5% e as puts, de 24% a 25%;
+      - em 27/11, as calls de 91 DU tinham 21% e 27%.
+  - **Pelo teste de atribuição de P&L do FRTB, a regra atual já fica na zona verde.** Spearman 0,850 e KS 0,079;
+    sem os eventos, 0,837 e 0,085. São 76 pares, contra os 250 do FRTB, e a distância KS tem erro grande com essa
+    amostra.
+- **Teste do ajuste conjunto da superfície** (prompt `PROMPT_GENIE_B4_ajuste_2026-12-02.md`, só leitura).
+  - **A ideia:** usar, no prazo do COE, a informação de todos os vencimentos do dia, e não só os 3 a 6 pontos de um.
+    - Em cada pregão: vol = a(vencimento) + b·x + c·x², com x = k/√T e b, c comuns aos vencimentos de pelo menos
+      10 DU. Os pesos são √negócios, e uma segunda passada tira os pontos a mais de 3 desvios robustos.
+    - A superfície passa a ser a grade de k do ajuste, dentro da faixa de x com dados no dia.
+  - **As regras:**
+    - a atual;
+    - a conjunta do dia, com nível nos vencimentos de pelo menos 3 pontos;
+    - a conjunta do dia, com nível nos vencimentos de pelo menos 1 ponto;
+    - a forma (b, c) pela mediana de 20 pregões (só o passado), nas duas versões acima;
+    - a forma de 20 pregões com o nível numa reta em √T, ajustada com todos os vencimentos.
+  - **Cuidado na leitura.** Com a forma estável, o ruído deixa a forma e vai para o nível, que o fator de vol
+    paralelo explica. O resíduo do B4 cai, mas o ruído pode continuar no P&L. Por isso o teste mostra também o
+    desvio e a autocorrelação da vol ATM, no strike e no cap, a 107 DU. Uma regra boa tira o ruído do nível
+    também, ou seja, deixa a autocorrelação perto de zero, e não só o resíduo.
+  - **Teste nos dados sintéticos** (pontos ralos, 99% "last", viés fora de sincronia de 1,5 × retorno do dia):
+
+    | Regra | Fração do P&L | Spearman | KS | Desvio da vol ATM (pontos) | Autocorrelação |
+    | :--- | ---: | ---: | ---: | ---: | ---: |
+    | Atual | 63% | 0,742 | 0,148 | 1,76 | −0,45 |
+    | Conjunta, ≥ 3 pontos | 26% | 0,952 | 0,093 | 1,69 | −0,38 |
+    | Forma de 20, ≥ 3 pontos | 10% | 0,979 | 0,056 | 1,86 | −0,39 |
+    | Forma de 20, nível em √T | 2,5% | 0,999 | 0,037 | 1,63 | −0,32 |
+
+    A vol verdadeira desses dados anda 0,3 ponto por dia, e nenhuma regra tira o ruído do nível. Esse é o limite
+    da informação de um dia.
+- **Resultado do ajuste conjunto em 02/12/2026** (Genie, sem Pull, 56 s, 77 pregões, nenhuma falha).
+  - **O ajuste livre do dia:** mediana de 78 pontos em 6 vencimentos (contra 3 a 6 pontos no vencimento do COE),
+    2 pontos fora e erro de 0,82 ponto de vol. A forma do dia varia muito: o b muda 0,061 por dia, e o c, 0,19.
+
+    | Regra | Resíduo / P&L | Sem eventos | Spearman | KS | Δvol ATM: desvio, autocorrelação | Δvol cap: desvio, autocorrelação | COE: diferença média (R$) | Desvio da variação diária do COE (R$) |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Atual | 49,5% | 58,3% | 0,850 | 0,079 | 2,10; −0,48 | 2,25; −0,52 | 0 | 2.786 |
+    | Conjunta, ≥ 3 pontos | 36,4% | 41,5% | 0,888 | 0,092 | 1,64; −0,29 | 1,81; −0,44 | −335 | 2.595 |
+    | Conjunta, ≥ 1 ponto | 34,6% | 39,5% | 0,911 | 0,092 | 1,60; −0,26 | 1,75; −0,46 | −570 | 2.394 |
+    | Forma de 20, ≥ 3 pontos | 12,3% | 15,4% | 0,990 | 0,066 | 1,76; −0,28 | 1,77; −0,33 | −1.178 | 844 |
+    | **Forma de 20, ≥ 1 ponto** | **12,2%** | **14,4%** | **0,988** | **0,053** | **1,40; −0,21** | **1,35; −0,23** | **−1.346** | **800** |
+    | Forma de 20, nível em √T | 10,4% | 14,2% | 0,991 | 0,053 | 4,17; −0,38 | 4,17; −0,37 | −1.768 | 3.174 |
+
+  - **A melhor é "forma de 20 pregões, nível com ≥ 1 ponto".**
+    - Ela corta o resíduo de 49,5% para 12,2% do P&L e passa a zona verde do FRTB com folga.
+    - Diferente dos dados sintéticos, ela também corta o ruído do nível: o desvio da Δvol no cap cai de 2,25
+      para 1,35 ponto, e a autocorrelação, de −0,52 para −0,23. Não é só o ruído trocando de fator.
+    - O preço do COE fica mais estável: o desvio da variação diária cai de 2.786 para 800 R$ por milhão. O valor
+      médio cai 1.346 R$ por milhão (0,13% do nominal), com diferença máxima de 5.945.
+    - Com os vencimentos de 1 ou 2 pontos, o prazo de 107 DU fica entre dois vencimentos em 42 dos 76 pares,
+      contra 10 na regra atual.
+  - **O nível numa reta em √T não serve.** Nos pregões da eleição, a estrutura a termo não é uma reta: a vol a
+    107 DU pulou +12, −19 e +11 pontos em 05/10, 26/10 e 27/10.
+  - **A forma do dia, sem a mediana, varia demais.** O resíduo só cai para ~35%.
+  - **O que sobra** está nos dias de movimento forte: 26/11 (+3,2 mil), 27/11 (−1,2 mil) e 26/10 (−1,3 mil). Com
+    a forma fixa em x = k/√T, o sorriso anda com o forward (sticky moneyness), e o deslocamento paralelo da vol, medido
+    num strike fixo, não vê essa parte.
+  - **Um risco da regra:** o nível de um vencimento com 1 ponto absorve o ponto inteiro, até um ponto absurdo, como
+    o de 51 DU a 49,4% em 26/10, entre 24,7% e 23,3% nos vizinhos. Por isso a implementação ganhou uma regra de
+    calendário: sai o vencimento cuja variância total ATM cai mais de 10% para o vencimento seguinte, começando
+    pelo de menos pontos.
+- **Implementado** (opção, sem mudar a produção):
+  - **`produtos/sorriso.py`:**
+    - `ajustar_sorriso` faz o ajuste do dia, ou só os níveis, com a forma dada;
+    - `forma_mediana` dá a mediana da forma;
+    - `superficie_ajustada` monta a grade de k (−0,30 a +0,30, de 0,02 em 0,02), dentro da faixa de x com dados,
+      com a regra do calendário. Os vencimentos com menos de 10 DU ficam com os pontos do dia.
+  - **`estado_ibov(..., forma_sorriso=None)`:** com a forma, monta a superfície ajustada e registra o ajuste nos
+    avisos. Sem ela, nada muda.
+  - **`risco.formas_diarias(h, janela=20)`:** a forma do dia e a mediana dos 20 pregões, sem olhar o futuro.
+  - **`estados_diarios(h, superficie="ajustada")`:** os estados do histórico com a superfície ajustada, para o B4 e
+    o VaR.
+  - **A implementação é a mesma regra do teste:** nos dados sintéticos, o P&L par a par é igual ao do script do
+    teste (diferença 0,000000). A única diferença é a regra do calendário, que não disparou ali.
+  - **9 testes novos:**
+    - o ajuste recupera o modelo exato, tira o ponto fora, respeita a forma dada e monta a grade;
+    - a regra do calendário tira o vencimento de 1 ponto;
+    - o estado do IBOV usa a grade;
+    - a mediana não olha o futuro.
+  - **Falta decidir:**
+    - se a superfície ajustada vira a do preço do COE em produção (o notebook 12 e o app passariam a ler os
+      últimos 20 pregões);
+    - se o critério do M5 passa a ser a zona verde do FRTB.
 
 ### Fase C: estruturas de COE no motor
 

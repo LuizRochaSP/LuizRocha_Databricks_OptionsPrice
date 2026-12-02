@@ -122,21 +122,74 @@ def _inclinacao(superficie, prazo: float) -> float:
     return (cima - baixo) / (2.0 * H_INCLINACAO)
 
 
-def estados_diarios(historico: Historico, *, spread_emissor_bp: float = 0.0) -> tuple[list, list]:
+def formas_diarias(historico: Historico, *, janela: int | None = None) -> pd.DataFrame:
+    """Uma linha por pregão do Ibovespa (a rodada aprovada mais nova), em ordem de data: a forma do sorriso ajustada
+    no dia (`b`, `c`, com `pontos`, `fora`, `rms` e `vencimentos` do ajuste; `produtos.sorriso`) e a forma mediana
+    dos últimos `janela` pregões com ajuste, o dia incluído (`forma_b`, `forma_c`): a da superfície ajustada.
+
+    Um pregão sem ajuste fica com `b` e `c` vazios, a mediana dos anteriores e o motivo em `motivo`. É o caso de um
+    pregão cujo mercado não se remonta (`estados_diarios`): a vol implícita dele saiu de uma curva com problema.
+    """
+    from ibov_barrier.produtos.rodada import estado_ibov
+    from ibov_barrier.produtos.sorriso import JANELA_FORMA, ajustar_sorriso, forma_mediana
+    from ibov_barrier.risco.tabelas import diario
+
+    janela = JANELA_FORMA if janela is None else int(janela)
+    if janela < 1:
+        raise ValueError("a janela da forma deve ter pelo menos 1 pregão")
+    dia = diario(historico, "ibov")
+    linhas, formas = [], []
+    for run_id, data in zip(dia.execucoes["run_id"], dia.execucoes["market_date"]):
+        linha = {"market_date": pd.Timestamp(data), "run_id": run_id, "b": np.nan, "c": np.nan, "pontos": 0,
+                 "fora": 0, "rms": np.nan, "vencimentos": 0, "motivo": ""}
+        try:
+            objetos = objetos_da_execucao(dia, run_id)
+            estado_ibov(objetos)
+            ajuste = ajustar_sorriso(objetos["surface_data"])
+        except ValueError as exc:
+            linha["motivo"] = str(exc)
+        else:
+            formas.append(ajuste.forma)
+            linha.update(b=ajuste.forma.b, c=ajuste.forma.c, pontos=ajuste.total_pontos, fora=ajuste.fora,
+                         rms=ajuste.rms, vencimentos=sum(1 for n in ajuste.pontos.values() if n))
+        mediana = forma_mediana(formas[-janela:]) if formas else None
+        linha["forma_b"] = mediana.b if mediana else np.nan
+        linha["forma_c"] = mediana.c if mediana else np.nan
+        linhas.append(linha)
+    return pd.DataFrame(linhas, columns=["market_date", "run_id", "b", "c", "pontos", "fora", "rms", "vencimentos",
+                                         "forma_b", "forma_c", "motivo"])
+
+
+def estados_diarios(historico: Historico, *, spread_emissor_bp: float = 0.0, superficie: str = "rodada",
+                    janela_forma: int | None = None) -> tuple[list, list]:
     """O mercado do Ibovespa de cada pregão (a rodada aprovada mais nova), remontado por `estado_ibov`.
 
     Devolve `(estados, descartadas)`: `estados` é uma lista de `(market_date, run_id, EstadoMercado)` em ordem de
     data; um pregão cujo mercado não se remonta (a curva das rodadas de 21 a 24/09/2026, na transição do schema, tem
     menos de 2 vértices válidos) vai para `descartadas`, com o motivo.
+
+    `superficie`: "rodada" (os pontos do dia, como o 01 gravou) ou "ajustada" (o ajuste conjunto do sorriso, com a
+    forma mediana de `janela_forma` pregões, de `formas_diarias`; sem olhar o futuro).
     """
     from ibov_barrier.produtos.rodada import estado_ibov
+    from ibov_barrier.produtos.sorriso import FormaSorriso
     from ibov_barrier.risco.tabelas import diario
 
+    if superficie not in ("rodada", "ajustada"):
+        raise ValueError(f"superficie deve ser 'rodada' ou 'ajustada', não {superficie!r}")
     dia = diario(historico, "ibov")
+    formas = {}
+    if superficie == "ajustada":
+        tabela = formas_diarias(dia, janela=janela_forma)
+        formas = {r: None if np.isnan(b) else FormaSorriso(float(b), float(c))
+                  for r, b, c in zip(tabela["run_id"], tabela["forma_b"], tabela["forma_c"])}
     estados, descartadas = [], []
     for run_id, data in zip(dia.execucoes["run_id"], dia.execucoes["market_date"]):
         try:
-            estado = estado_ibov(objetos_da_execucao(dia, run_id), spread_emissor_bp=spread_emissor_bp)
+            if superficie == "ajustada" and formas[run_id] is None:
+                raise ValueError("sem forma do sorriso: nenhum pregão até este tem ajuste")
+            estado = estado_ibov(objetos_da_execucao(dia, run_id), spread_emissor_bp=spread_emissor_bp,
+                                 forma_sorriso=formas.get(run_id))
         except ValueError as exc:  # dado da rodada (curva ou superfície) que não monta um mercado
             descartadas.append({"market_date": pd.Timestamp(data), "run_id": run_id, "motivo": str(exc)})
             continue

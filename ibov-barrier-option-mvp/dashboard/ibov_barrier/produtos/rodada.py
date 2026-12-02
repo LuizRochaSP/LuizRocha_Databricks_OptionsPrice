@@ -51,6 +51,10 @@ vencimento:
 
 O mínimo de pontos vale depois da limpeza. `regra_01` usa todos os pontos, como o 01.
 
+**Superfície ajustada (B4, 02/12).** Com `forma_sorriso`, `estado_ibov` troca os pontos do dia pelo ajuste conjunto
+do sorriso (`produtos.sorriso`): o nível de cada vencimento do dia, a forma dada (a mediana de 20 pregões, em
+`risco.fatores.formas_diarias`) e uma grade de k. A limpeza e a regra acima valem sobre a grade.
+
 **Duas bases de tempo.** O T da superfície é ACT/365 (dias corridos / 365, notebook 01). O prazo dos produtos do
 IBOV é DU/252, a base da curva DI. `estado_ibov` converte o prazo pelo calendário da B3 a partir da data de mercado:
 o DU vira a data da sessão de número DU, e daí os dias corridos. A vol é consultada no T ACT/365. No pricer, que
@@ -73,6 +77,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from ibov_barrier.produtos.mercado import DU_ANO, CurvaDI, EstadoMercado, MercadoAtivo
+from ibov_barrier.produtos.sorriso import FormaSorriso, ajustar_sorriso, superficie_ajustada
 
 DECISOES_APROVADAS = ("APROVADO", "APROVADO COM RESSALVAS")
 SCHEMA_VALIDACAO = 1
@@ -638,8 +643,12 @@ def _q_linear_em_du(tenores_du: np.ndarray, q: np.ndarray):
 
 
 def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo: str = "IBOV",
-                min_pontos: int = MIN_PONTOS_VENCIMENTO) -> EstadoMercado:
-    """`EstadoMercado` do IBOV a partir de uma `Rodada` (ou dos objetos de um RESULTS do notebook 01)."""
+                min_pontos: int = MIN_PONTOS_VENCIMENTO, forma_sorriso: FormaSorriso | None = None) -> EstadoMercado:
+    """`EstadoMercado` do IBOV a partir de uma `Rodada` (ou dos objetos de um RESULTS do notebook 01).
+
+    Com `forma_sorriso`, a superfície é a do ajuste conjunto do sorriso (`produtos.sorriso`): os níveis do dia com
+    essa forma, numa grade de k. Sem ela, os pontos do dia, como o 01 gravou.
+    """
     from ibov_barrier.di_curve.curve import DiscountCurve
 
     objetos = rodada.objetos if isinstance(rodada, Rodada) else rodada
@@ -654,7 +663,16 @@ def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo:
     curva = CurvaDI(DiscountCurve.from_di1(tenores, np.expm1(curva_df["r_cont"].to_numpy(dtype=float))))
     dividendos = _q_linear_em_du(tenores, curva_df["q_cont"].to_numpy(dtype=float))
 
-    sup = objetos["surface_data"].dropna(subset=["log_moneyness", "T", "implied_vol"])
+    sup = objetos["surface_data"]
+    avisos = []
+    if forma_sorriso is not None:
+        ajuste = ajustar_sorriso(sup, forma_sorriso)
+        sup = superficie_ajustada(sup, ajuste)
+        fora = sup.attrs["fora_do_calendario"]
+        avisos.append(f"Superfície ajustada: forma b = {ajuste.forma.b:+.4f}, c = {ajuste.forma.c:+.4f}; "
+                      f"{ajuste.total_pontos} pontos no ajuste, {ajuste.fora} fora"
+                      + (f"; vencimentos fora pela arbitragem de calendário (DU): {fora}" if fora else "") + ".")
+    sup = sup.dropna(subset=["log_moneyness", "T", "implied_vol"])
     sup = sup.drop_duplicates(["T", "log_moneyness"])
     spot = float(meta["spot"])
     data = date.fromisoformat(str(meta["market_date"])[:10]) if meta.get("market_date") else None
@@ -663,7 +681,6 @@ def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo:
     tipos = sup["option_type"].to_numpy() if "option_type" in sup.columns else None
     negocios = sup["trades"].to_numpy(dtype=float) if "trades" in sup.columns else None
 
-    avisos = []
     if conversao is None:
         avisos.append("RESULTS sem data de mercado: a vol é consultada no prazo DU/252, sem a conversão para "
                       "ACT/365.")

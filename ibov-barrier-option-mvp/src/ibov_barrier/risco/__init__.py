@@ -10,7 +10,7 @@
 from ibov_barrier.risco.cenarios import CenariosFatores, CenariosSpot, cenarios_fatores, cenarios_spot
 from ibov_barrier.risco.explicacao import ExplicacaoPnL, explicar_pnl, explicar_serie, resumo_explicacao
 from ibov_barrier.risco.fatores import (FATORES, TIPOS, CovarianciaEWMA, com_premissa, covariancia_ewma,
-                                       desvio_robusto, estados_diarios, eventos, fechamentos_spx_cambio,
+                                       desvio_robusto, estados_diarios, eventos, fechamentos_spx_cambio, formas_diarias,
                                        inclinacao_no_prazo, objetos_da_execucao, series_diarias, variacoes,
                                        vol_atm_no_prazo)
 from ibov_barrier.risco.tabelas import MERCADOS, Historico, diario, ler_historico
@@ -21,7 +21,7 @@ from ibov_barrier.risco.var import (ResultadoVaR, comparar, probabilidade_de_toq
 __all__ = ["FATORES", "TIPOS", "MERCADOS", "CenariosFatores", "CenariosSpot", "CovarianciaEWMA", "ExplicacaoPnL",
            "Historico", "ResultadoVaR", "cenarios_fatores", "cenarios_spot", "com_premissa", "comparar",
            "covariancia_ewma", "desvio_robusto", "diario", "estados_diarios", "eventos", "explicar_pnl",
-           "explicar_serie", "fechamentos_spx_cambio", "inclinacao_no_prazo", "ler_historico", "objetos_da_execucao",
+           "explicar_serie", "fechamentos_spx_cambio", "formas_diarias", "inclinacao_no_prazo", "ler_historico", "objetos_da_execucao",
            "pnl_historico", "probabilidade_de_toque", "resumo_explicacao", "series_diarias", "valores_nos_cenarios",
            "var_contrato_referencia", "var_delta_gamma", "var_es", "var_fatores", "var_reprecificacao", "variacoes",
            "vol_atm_no_prazo"]
