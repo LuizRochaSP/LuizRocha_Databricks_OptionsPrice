@@ -35,7 +35,9 @@ from ibov_barrier.produtos.rodada import (
     como_pasta,
     conferir_referencia,
     estado_ibov,
+    forma_recente,
     prazo_por_cobertura,
+    rodadas_aprovadas,
     tempo_act365_b3,
     ultima_rodada_aprovada,
 )
@@ -67,7 +69,8 @@ __all__ = [
     "Pasta", "PastaLocal", "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
     "como_pasta", "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
     "tempo_act365_b3", "ultima_rodada_aprovada", "vega_por_vencimento",
-    "AjusteSorriso", "FormaSorriso", "ajustar_sorriso", "forma_mediana", "superficie_ajustada",
+    "AjusteSorriso", "FormaSorriso", "ajustar_sorriso", "forma_mediana", "forma_recente", "rodadas_aprovadas",
+    "superficie_ajustada",
     "ATIVO_SPX", "PAR_QUANTO", "InsumosQuanto", "TermoSPX", "calendario_b3_longo", "conferir_curva_di",
     "curva_di_longa", "di1_do_sprd", "dias_uteis_b3", "estado_spx_brl", "insumos_quanto", "sprd_mais_recente",
 ]

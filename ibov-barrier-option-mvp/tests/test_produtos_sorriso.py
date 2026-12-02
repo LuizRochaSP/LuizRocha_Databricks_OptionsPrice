@@ -12,7 +12,7 @@ import json
 import math
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +24,8 @@ from tests.test_produtos_rodada import DATA_MERCADO, HAS_DEPS, SPOT, _curva, _me
 from tests.test_risco_fatores import PREGOES, _gravar
 
 if HAS_DEPS:
-    from ibov_barrier.produtos.rodada import REGRA_FORA_DOS_STRIKES, estado_ibov
+    from ibov_barrier.produtos.rodada import (REGRA_FORA_DOS_STRIKES, estado_ibov, forma_recente,
+                                              rodadas_aprovadas)
     from ibov_barrier.results_bundle import write_bundle
     from ibov_barrier.risco import estados_diarios, formas_diarias, ler_historico
 
@@ -213,6 +214,31 @@ class TestSerieAjustada(unittest.TestCase):
         with self.assertRaises(ValueError):
             estados_diarios(self.h, superficie="outra")
 
+    def test_forma_recente_igual_a_do_historico(self):
+        # O preço (notebook 12 e app) lê só as rodadas da janela; o risco, o histórico inteiro: a forma é a mesma.
+        f = formas_diarias(self.h)
+        for i, data in enumerate(f["market_date"]):
+            forma, prov = forma_recente(self._tmp.name, ate=data.date())
+            self.assertAlmostEqual(forma.b, f["forma_b"].iloc[i], places=12)
+            self.assertAlmostEqual(forma.c, f["forma_c"].iloc[i], places=12)
+            self.assertEqual((prov["forma_pregoes"], prov["forma_ate"]), (i + 1, data.date().isoformat()))
+            self.assertEqual(prov["forma_de"], f["market_date"].iloc[0].date().isoformat())
+        ultima = f["market_date"].iloc[-1].date()
+        forma, prov = forma_recente(self._tmp.name, ate=ultima, janela=2)
+        self.assertAlmostEqual(forma.b, formas_diarias(self.h, janela=2)["forma_b"].iloc[-1], places=12)
+        self.assertEqual(prov["forma_pregoes"], 2)
+        with self.assertRaises(ValueError):
+            forma_recente(self._tmp.name, ate=date(2020, 1, 2))  # nenhuma rodada até essa data
+        with self.assertRaises(ValueError):
+            forma_recente(self._tmp.name, ate=ultima, janela=0)
+
+    def test_rodadas_aprovadas(self):
+        datas = [r.data_mercado for r, _ in rodadas_aprovadas(self._tmp.name)]
+        self.assertEqual(datas, sorted(datas, reverse=True))
+        self.assertEqual(len(datas), 4)
+        ate = [r.data_mercado for r, _ in rodadas_aprovadas(self._tmp.name, ate=datas[1])]
+        self.assertEqual(ate, datas[1:])
+
     def test_pregao_sem_mercado(self):
         # Um pregão a mais (24/11 + 3 dias) com a curva quebrada: sem mercado, ele fica sem forma e não entra na
         # mediana dos seguintes.
@@ -239,6 +265,18 @@ class TestSerieAjustada(unittest.TestCase):
             estados, descartadas = estados_diarios(h, superficie="ajustada")
             self.assertEqual(len(estados), 4)
             self.assertEqual([d["market_date"] for d in descartadas], [pd.Timestamp(data)])
+            # O preço pula o mesmo pregão.
+            forma, prov = forma_recente(tmp, ate=f["market_date"].iloc[-1].date())
+            self.assertAlmostEqual(forma.b, f["forma_b"].iloc[-1], places=12)
+            self.assertTrue(any(x.startswith(data) and "vértices" in x for x in prov["forma_pulados"]))
+            # Uma validação reprovada mais nova da mesma data não esconde a aprovada; fica como pulada.
+            (Path(tmp) / "VALIDATION_superficieVol_20261130_210000.json").write_text(json.dumps({
+                "schema_version": 1, "decision": "REPROVADO", "approved_for_risk": False, "fail_count": 2,
+                "warn_count": 0, "results_file": results.name, "market_date": data}), encoding="utf-8")
+            lista = list(rodadas_aprovadas(tmp))
+            self.assertIsNone(lista[0][0])
+            self.assertIn("não aprovada para risco", lista[0][1])
+            self.assertEqual(sum(r is not None for r, _ in lista), 5)
 
 
 if __name__ == "__main__":

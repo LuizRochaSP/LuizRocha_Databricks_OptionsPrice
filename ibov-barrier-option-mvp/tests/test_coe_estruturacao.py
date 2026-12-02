@@ -58,6 +58,26 @@ class TestEstruturar(unittest.TestCase):
         self.assertEqual(set(est.gregas), {"COE", "Título", "Opções"})
         self.assertAlmostEqual(est.gregas["COE"].valor, float(COE(ts).valor(self.e)), places=6)
 
+    def test_decompor_em_e_relatorio(self):
+        from ibov_barrier.coe import decompor_em
+        from ibov_barrier.produtos import forma_recente
+
+        est = estruturar(_ts(), self.e, parametro="participacao", margem_alvo=0.01, **CUSTOS)
+        final = est.decomposicao_final
+        # No mesmo mercado, é a decomposição final.
+        self.assertAlmostEqual(decompor_em(est, self.e).margem, final.margem, places=6)
+        self.assertAlmostEqual(decompor_em(est, self.e).opcoes, final.opcoes, places=6)
+        # Na superfície ajustada: o mesmo título (mesma curva e spread), outras opções.
+        forma, info = forma_recente(self._tmp.name, ate=self.rodada.data_mercado)
+        ajustado = estado_ibov(self.rodada, spread_emissor_bp=100.0, forma_sorriso=forma)
+        outra = decompor_em(est, ajustado)
+        self.assertAlmostEqual(outra.titulo, final.titulo, places=6)
+        self.assertNotAlmostEqual(outra.opcoes, final.opcoes, places=0)
+        self.assertAlmostEqual(outra.margem - final.margem, final.opcoes - outra.opcoes, places=6)
+        texto = est.texto(proveniencia={**self.rodada.proveniencia(), **info})
+        self.assertIn("Vol: superfície ajustada, com a forma do sorriso pela mediana de 1 pregão (", texto)
+        self.assertNotIn("Vol: superfície ajustada", est.texto(proveniencia=self.rodada.proveniencia()))
+
     def test_gregas_do_coe_somam_as_das_pernas(self):
         est = estruturar(_ts(), self.e, **CUSTOS)
         coe, titulo, opcoes = (est.gregas[p] for p in ("COE", "Título", "Opções"))
@@ -283,7 +303,18 @@ class TestNotebook12(unittest.TestCase):
         self.assertIn('"vol no strike (regra do 01)": 1e-3', self.fonte)
         self.assertIn("superficie.cobertura()", self.fonte)
         self.assertIn("prazo_por_cobertura(superficie, niveis_termsheet)", self.fonte)
-        self.assertIn('"schema_version": 5', self.fonte)
+        self.assertIn('"schema_version": 6', self.fonte)
+
+    def test_superficie_ajustada(self):
+        self.assertIn('dbutils.widgets.dropdown("superficie", "ajustada", ["ajustada", "dia"]', self.fonte)
+        # A conferência com o 01 vem antes da troca: é sobre a superfície do dia.
+        conferencia = self.fonte.index("conferencia = conferir_referencia(estado, rodada.metadata)")
+        troca = self.fonte.index("forma_recente(results_root, ate=rodada.data_mercado)")
+        self.assertLess(conferencia, troca)
+        for trecho in ("estado_ibov(rodada, spread_emissor_bp=SPREAD_BP, forma_sorriso=forma)",
+                       "decompor_em(est, estado_dia)", '"comparacao_superficie_do_dia": comparacao_dia',
+                       "o preço usa a superfície do dia"):
+            self.assertIn(trecho, self.fonte)
 
     def test_caminho_do_spx_em_reais(self):
         self.assertIn('dbutils.widgets.dropdown("ativo", "ibov", ["ibov", "spx"]', self.fonte)

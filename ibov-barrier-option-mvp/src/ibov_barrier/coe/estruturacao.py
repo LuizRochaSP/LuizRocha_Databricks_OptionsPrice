@@ -190,6 +190,11 @@ class Estruturacao:
             if "quanto_file" in p:
                 linhas.append(f"Câmbio e correlação: {p['quanto_file']} (janela {p.get('janela') or '?'}) | curva DI: "
                               f"{p.get('sprd_file')} de {p.get('sprd_date')}, até {p.get('curva_di_ultimo_du')} DU")
+            if p.get("superficie") == "ajustada":
+                n = p["forma_pregoes"]
+                linhas.append(f"Vol: superfície ajustada, com a forma do sorriso pela mediana de {n} "
+                              f"{'pregão' if n == 1 else 'pregões'} ({p['forma_de']} a {p['forma_ate']}; b "
+                              f"{_br(p['forma_b'], 4)}, c {_br(p['forma_c'], 4)}) e o nível de cada vencimento do dia")
         cdi ="" if self.percentual_cdi is None else f" ({_br(self.percentual_cdi, 1)}% do CDI)"
         spread = _br(d.spread_emissor_bp, 1).removesuffix(",0")
         linhas.append(f"Mercado: {ts.ativo} {_br(self.spot)} | DI pré no prazo {_pct(self.taxa_pre)} a.a. | spread do "
@@ -418,6 +423,13 @@ def custos_no_prazo(prazo: float, *, preco_emissao: float = 1.0, custo_distribui
         saida["margem_alvo"] = margem_alvo * fator
         saida["margem_alvo_ao_ano"] = margem_alvo * fator / prazo
     return saida
+
+
+def decompor_em(est: Estruturacao, estado: EstadoMercado) -> Decomposicao:
+    """A decomposição do termsheet final de `est` noutro mercado, com o mesmo preço de emissão e os mesmos custos e
+    reservas na emissão. Serve para comparar superfícies: no IBOV, a ajustada (a do preço) contra a do dia."""
+    na_emissao = {campo: est.custos[campo] for campo in ("preco_emissao", *_RUBRICAS_DE_CUSTO)}
+    return COE(est.termsheet_final).decompor(estado, **na_emissao)
 
 
 def estruturar(termsheet: TermsheetBase, estado: EstadoMercado, *, preco_emissao: float = 1.0,

@@ -1207,6 +1207,36 @@ $$
   - **Pelo critério do FRTB, o M5 passa com folga:** Spearman 0,988 e KS 0,053, contra os limites de 0,80 e 0,09.
     O critério original ("resíduo pequeno", que eu esperava abaixo de 5%) não passa: o resíduo é de 12%, com 99%
     da variância explicada.
+- **Decisões de 02/12/2026:**
+  - **O preço do COE do IBOV passa a usar a superfície ajustada**, no notebook 12 e no app. A superfície do dia fica
+    ao lado, para comparar.
+  - **O critério do M5 passa a ser a zona verde do teste de atribuição de P&L do FRTB** (Spearman ≥ 0,80 e
+    KS ≤ 0,09 no histórico disponível). O M5 passou: 0,988 e 0,053.
+  - **O merge do B2, do B4 e da superfície ajustada no `main`** sai depois da integração no preço.
+- **Integração no preço** (branch, ainda fora da produção):
+  - **`produtos.rodadas_aprovadas(pasta, ate=...)`:** as rodadas aprovadas, uma por data de mercado, da mais
+    recente para a mais antiga.
+    - Ela lê cada RESULTS só quando chega nele.
+    - Uma rodada que não confere (SHA-256, schema, data) fica de fora, com o motivo, sem parar tudo.
+  - **`produtos.forma_recente(pasta, ate=data)`:** a forma mediana dos últimos 20 pregões, lendo só as rodadas da
+    janela.
+    - É a mesma conta de `risco.formas_diarias`: o teste confere as duas, pregão a pregão.
+    - O notebook 12 e o app usam esta, porque o app não tem o pacote `risco`.
+  - **`coe.decompor_em(est, estado)`:** a decomposição do termsheet final noutro mercado, com os mesmos custos. É
+    a comparação com a superfície do dia.
+  - **Notebook 12:**
+    - widget `superficie`: `ajustada`, o padrão, ou `dia`;
+    - a conferência com o 01 continua sobre a superfície do dia;
+    - a seção 3 mostra a decomposição nas duas superfícies;
+    - o JSON vai para o schema 6, com `superficie`, a forma, as datas e `comparacao_superficie_do_dia`;
+    - o relatório em texto diz qual superfície entrou.
+  - **App:**
+    - `carregar_ibov` monta o mercado com a superfície ajustada e guarda o do dia;
+    - a proveniência mostra a forma e a janela;
+    - uma linha mostra a margem do mesmo termsheet com a superfície do dia;
+    - o prazo padrão continua o da superfície do dia (na ajustada, um vencimento de 1 ponto já vira uma grade);
+    - sem ajuste possível, o preço usa a superfície do dia, com aviso.
+  - **Testes:** 616, com 4 novos e os do app (AppTest) atualizados.
 
 ### Fase C: estruturas de COE no motor
 
@@ -1371,7 +1401,7 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
 | M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (passou em 01/12, na pasta real; falta o merge) |
-| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |
+| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | zona verde do teste de atribuição de P&L do FRTB no histórico disponível (decidido em 02/12; passou: Spearman 0,988, KS 0,053) |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
 | M7 | Hedge e simulação do hedge (D) | M2 e M4 | testes de replicação verdes |
 | M8 | Livro e risco diário (E) | M5 e M7 | livro de teste marcado em rodadas seguidas |

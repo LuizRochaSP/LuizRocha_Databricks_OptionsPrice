@@ -52,8 +52,10 @@ vencimento:
 O mínimo de pontos vale depois da limpeza. `regra_01` usa todos os pontos, como o 01.
 
 **Superfície ajustada (B4, 02/12).** Com `forma_sorriso`, `estado_ibov` troca os pontos do dia pelo ajuste conjunto
-do sorriso (`produtos.sorriso`): o nível de cada vencimento do dia, a forma dada (a mediana de 20 pregões, em
-`risco.fatores.formas_diarias`) e uma grade de k. A limpeza e a regra acima valem sobre a grade.
+do sorriso (`produtos.sorriso`): o nível de cada vencimento do dia, a forma dada e uma grade de k. A limpeza e a
+regra acima valem sobre a grade. A forma é a mediana dos últimos 20 pregões: `forma_recente(pasta, ate=data)` lê as
+rodadas aprovadas da janela (`rodadas_aprovadas`) para o preço (notebook 12 e app); `risco.formas_diarias` faz a
+mesma conta sobre o histórico, para o risco.
 
 **Duas bases de tempo.** O T da superfície é ACT/365 (dias corridos / 365, notebook 01). O prazo dos produtos do
 IBOV é DU/252, a base da curva DI. `estado_ibov` converte o prazo pelo calendário da B3 a partir da data de mercado:
@@ -77,7 +79,8 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from ibov_barrier.produtos.mercado import DU_ANO, CurvaDI, EstadoMercado, MercadoAtivo
-from ibov_barrier.produtos.sorriso import FormaSorriso, ajustar_sorriso, superficie_ajustada
+from ibov_barrier.produtos.sorriso import (JANELA_FORMA, FormaSorriso, ajustar_sorriso, forma_mediana,
+                                           superficie_ajustada)
 
 DECISOES_APROVADAS = ("APROVADO", "APROVADO COM RESSALVAS")
 SCHEMA_VALIDACAO = 1
@@ -200,8 +203,6 @@ def ultima_rodada_aprovada(pasta: Pasta | Path | str, prefixo: str = "superficie
 
     `pasta`: caminho local ou um objeto `Pasta` (o Workspace lido pelo SDK, no app).
     """
-    from ibov_barrier.results_bundle import read_bundle
-
     fonte = como_pasta(pasta)
     padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
     if arquivo_validacao:
@@ -224,23 +225,99 @@ def ultima_rodada_aprovada(pasta: Pasta | Path | str, prefixo: str = "superficie
                 raise RuntimeError(f"{nome} não está aprovada: {motivo}")
             ignoradas.append(f"{nome}: {motivo}")
             continue
-        results = str(validacao.get("results_file", ""))
-        try:
-            dados = fonte.ler(results)
-        except FileNotFoundError:
-            raise RuntimeError(f"RESULTS aprovado não encontrado: {fonte.caminho(results)}") from None
-        sha = hashlib.sha256(dados).hexdigest()
-        if sha != validacao.get("results_sha256"):
-            raise RuntimeError(f"{results} foi alterado depois da validação (SHA-256 divergente).")
-        objetos = read_bundle(BytesIO(dados))
-        meta = objetos.get("metadata", {})
-        if prefixo == "superficieVol" and meta.get("schema_version") != SCHEMA_RESULTS_IBOV:
-            raise RuntimeError(f"{results}: RESULTS do IBOV com schema_version {meta.get('schema_version')} "
-                               f"(esperado {SCHEMA_RESULTS_IBOV}).")
-        if validacao.get("market_date") != meta.get("market_date"):
-            raise RuntimeError("Data de mercado divergente entre RESULTS e VALIDATION.")
-        return Rodada(fonte.caminho(nome), fonte.caminho(results), sha, validacao, objetos, tuple(ignoradas))
+        return _rodada_conferida(fonte, nome, validacao, prefixo, tuple(ignoradas))
     raise RuntimeError("Nenhuma validação aprovada: " + "; ".join(ignoradas))
+
+
+def _rodada_conferida(fonte: Pasta, nome: str, validacao: dict, prefixo: str, ignoradas: tuple = ()) -> Rodada:
+    """A rodada de uma validação aprovada, com o RESULTS conferido (existe, SHA-256, schema, data de mercado);
+    `RuntimeError` com o motivo se não confere."""
+    from ibov_barrier.results_bundle import read_bundle
+
+    results = str(validacao.get("results_file", ""))
+    try:
+        dados = fonte.ler(results)
+    except FileNotFoundError:
+        raise RuntimeError(f"RESULTS aprovado não encontrado: {fonte.caminho(results)}") from None
+    sha = hashlib.sha256(dados).hexdigest()
+    if sha != validacao.get("results_sha256"):
+        raise RuntimeError(f"{results} foi alterado depois da validação (SHA-256 divergente).")
+    objetos = read_bundle(BytesIO(dados))
+    meta = objetos.get("metadata", {})
+    if prefixo == "superficieVol" and meta.get("schema_version") != SCHEMA_RESULTS_IBOV:
+        raise RuntimeError(f"{results}: RESULTS do IBOV com schema_version {meta.get('schema_version')} "
+                           f"(esperado {SCHEMA_RESULTS_IBOV}).")
+    if validacao.get("market_date") != meta.get("market_date"):
+        raise RuntimeError("Data de mercado divergente entre RESULTS e VALIDATION.")
+    return Rodada(fonte.caminho(nome), fonte.caminho(results), sha, validacao, objetos, tuple(ignoradas))
+
+
+def rodadas_aprovadas(pasta: Pasta | Path | str, prefixo: str = "superficieVol", *, ate: date | None = None):
+    """As rodadas aprovadas, uma por data de mercado (a validação aprovada mais nova da data), da data mais recente
+    para a mais antiga, até `ate` (inclusive). Gerador de `(rodada, motivo)`: lê cada RESULTS só quando chega nele.
+
+    Uma validação não aprovada, ilegível ou cujo RESULTS não confere vem com `rodada = None` e o motivo, e a data fica
+    para uma validação mais antiga. Diferente de `ultima_rodada_aprovada`, uma falha de integridade não para tudo:
+    aqui a rodada é uma entre várias (a forma do sorriso de `forma_recente`).
+    """
+    fonte = como_pasta(pasta)
+    padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
+    datados = sorted(((c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))), reverse=True)
+    limite = None if ate is None else date.fromisoformat(str(ate)[:10])
+    vistas = set()
+    for _, nome in datados:
+        try:
+            validacao = json.loads(fonte.ler(nome).decode("utf-8"))
+            data = date.fromisoformat(str(validacao.get("market_date"))[:10])
+        except Exception as exc:  # uma evidência ilegível não derruba a janela
+            yield None, f"{nome}: {type(exc).__name__}: {exc}"
+            continue
+        if (limite is not None and data > limite) or data in vistas:
+            continue
+        motivo = _motivo_reprovacao(validacao)
+        if motivo:
+            yield None, f"{nome}: {motivo}"
+            continue
+        try:
+            rodada = _rodada_conferida(fonte, nome, validacao, prefixo)
+        except RuntimeError as exc:
+            yield None, f"{nome}: {exc}"
+            continue
+        vistas.add(data)
+        yield rodada, ""
+
+
+def forma_recente(pasta: Pasta | Path | str, *, ate: date, janela: int = JANELA_FORMA) -> tuple[FormaSorriso, dict]:
+    """A forma do sorriso da superfície ajustada (`produtos.sorriso`) para a rodada de `ate`: a mediana da forma
+    ajustada nos últimos `janela` pregões do IBOV com ajuste, `ate` incluído, sem olhar o futuro. É a mesma conta de
+    `risco.formas_diarias`, lendo só as rodadas da janela.
+
+    Um pregão entra se a rodada é aprovada, o mercado se monta (`estado_ibov`) e o ajuste do dia sai. Devolve a forma
+    e a proveniência (b, c, pregões, primeira e última data, os pulados). `ValueError` se nenhum pregão entra.
+    """
+    if int(janela) < 1:
+        raise ValueError("a janela da forma deve ter pelo menos 1 pregão")
+    formas, datas, puladas = [], [], []
+    for rodada, motivo in rodadas_aprovadas(pasta, ate=ate):
+        if rodada is None:
+            puladas.append(motivo)
+            continue
+        try:
+            estado_ibov(rodada)
+            ajuste = ajustar_sorriso(rodada.objetos["surface_data"])
+        except ValueError as exc:
+            puladas.append(f"{rodada.data_mercado}: {exc}")
+            continue
+        formas.append(ajuste.forma)
+        datas.append(rodada.data_mercado)
+        if len(formas) == int(janela):
+            break
+    if not formas:
+        raise ValueError(f"nenhum pregão aprovado do IBOV com ajuste do sorriso até {ate}: " + "; ".join(puladas))
+    forma = forma_mediana(formas)
+    return forma, {"superficie": "ajustada", "forma_b": forma.b, "forma_c": forma.c, "forma_pregoes": len(formas),
+                   "forma_janela": int(janela), "forma_de": min(datas).isoformat(),
+                   "forma_ate": max(datas).isoformat(), "forma_pulados": puladas}
 
 
 # ----------------------------------------------------------------------------------- bases de tempo
