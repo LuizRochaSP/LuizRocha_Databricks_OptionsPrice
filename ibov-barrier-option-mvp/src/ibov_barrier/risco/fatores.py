@@ -34,7 +34,12 @@ a mudança da vol num strike fixo e o rolamento do skew (o ATM anda pela curva d
 ≈ s_t·ln(F_t/F_{t−1}), com s_t = ∂σ/∂ln K no ATM. Aplicar a variação ATM inteira como deslocamento paralelo conta o
 rolamento duas vezes: com skew negativo, a vol "sobe" além do que subiu nos strikes do produto quando o spot cai, e
 a correlação spot x vol sai mais negativa do que a do produto. Quando a série tem a coluna `inclinacao` (s_t),
-`variacoes` usa a primeira parte: Δvol = ΔATM − s_t·Δln S.
+`variacoes` usa a primeira parte: Δvol = ΔATM − s·Δln S.
+
+Por padrão, s é a mediana da série (skew constante). Na pasta real (02/12), a inclinação diária do Ibovespa a 63 DU
+foi de −1,52 a +0,87 (mediana −0,13): a superfície é rala nesse prazo e o ±2% cai entre poucos strikes. Num dia de
+choque, o termo linear s_t·Δln S ainda amplifica o erro: em 26/11 (+5,9%), s_t = −1,52 deu um rolamento de 9 pontos.
+No S&P 500, a inclinação ficou entre −0,62 e −0,71 em 5 pregões, e a mediana e a diária quase coincidem.
 
 O mercado de cada pregão é reconstruído com `estado_ibov` a partir das tabelas do histórico: a superfície e a curva são
 as que o COE usaria naquele dia.
@@ -154,15 +159,18 @@ def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_d
     return serie
 
 
-def variacoes(series: pd.DataFrame, *, dias_uteis=None, fatores=None) -> pd.DataFrame:
+def variacoes(series: pd.DataFrame, *, dias_uteis=None, fatores=None, inclinacao: str | None = "mediana"
+              ) -> pd.DataFrame:
     """Variações diárias equivalentes entre pregões seguidos do histórico: log-retorno do spot e do câmbio, variação
     da vol (em decimal) e da taxa (em bp), divididas por √n quando os pregões distam n dias úteis da B3.
 
     `fatores`: as colunas a variar (padrão: as colunas de `series` que estão em `TIPOS`).
     `dias_uteis(inicio, fim)`: DU em (inicio, fim]; padrão, o calendário da B3 (`dias_uteis_b3`).
 
-    Com as colunas `inclinacao` e `spot`, a vol varia a strike fixo: ΔATM − s_t·Δln S (ver o início do módulo);
-    `attrs["vol"]` diz qual ("strike fixo" ou "ATM"). A inclinação não pode ter buracos.
+    Com as colunas `inclinacao` e `spot`, a vol varia a strike fixo: ΔATM − s·Δln S (ver o início do módulo).
+    `inclinacao`: "mediana" (padrão; s constante, a mediana da coluna, que pode ter buracos), "diaria" (s de cada
+    pregão; a coluna não pode ter buracos) ou None (a vol fica ATM). `attrs["vol"]` diz qual ("strike fixo" ou
+    "ATM"), e `attrs["inclinacao"]`, o s usado (número na mediana, "diária" ou None).
 
     Uma data de mercado que não é pregão da B3 (feriado, fim de semana) é dado errado: sai da série antes das
     variações e fica listada em `attrs["fora_do_calendario"]`.
@@ -189,16 +197,28 @@ def variacoes(series: pd.DataFrame, *, dias_uteis=None, fatores=None) -> pd.Data
         x = s[f].to_numpy(dtype=float)
         tipo = TIPOS[f]
         colunas[f] = (np.diff(np.log(x)) if tipo == "log" else np.diff(x) * (1e4 if tipo == "bp" else 1.0)) * escala
-    strike_fixo = "vol" in fatores and "inclinacao" in s.columns and "spot" in s.columns
+    if inclinacao not in ("mediana", "diaria", None):
+        raise ValueError("inclinacao deve ser 'mediana', 'diaria' ou None")
+    strike_fixo = inclinacao is not None and "vol" in fatores and "inclinacao" in s.columns and "spot" in s.columns
+    usada = None
     if strike_fixo:
-        inclinacao = s["inclinacao"].to_numpy(dtype=float)
-        if not np.isfinite(inclinacao).all():
-            raise ValueError("a inclinação tem buracos: preencha-a ou tire a coluna (a vol fica ATM)")
-        rolamento = inclinacao[1:] * np.diff(np.log(s["spot"].to_numpy(dtype=float)))
+        diaria = s["inclinacao"].to_numpy(dtype=float)
+        if inclinacao == "diaria":
+            if not np.isfinite(diaria).all():
+                raise ValueError("a inclinação diária tem buracos: use a mediana ou preencha a coluna")
+            s_usada, usada = diaria[1:], "diária"
+        else:
+            validas = diaria[np.isfinite(diaria)]
+            if not len(validas):
+                raise ValueError("a coluna inclinacao não tem nenhum valor")
+            usada = float(np.median(validas))
+            s_usada = usada
+        rolamento = s_usada * np.diff(np.log(s["spot"].to_numpy(dtype=float)))
         colunas["vol"] = colunas["vol"] - rolamento * escala
     saida = pd.DataFrame(colunas, index=s.index[1:])
     saida.attrs["fora_do_calendario"] = fora
     saida.attrs["vol"] = "strike fixo" if strike_fixo else "ATM"
+    saida.attrs["inclinacao"] = usada
     return saida
 
 

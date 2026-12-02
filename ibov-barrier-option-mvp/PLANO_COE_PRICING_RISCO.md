@@ -894,6 +894,30 @@ decomposição foi conferida.
       de hoje no forward de ontem menos a vol de ontem.
     - No S&P 500, o painel do 08 só tem a vol ATM. Os pregões sem superfície do 07 usam a mediana de s, uma
       aproximação de skew constante.
+  - **Na pasta real (Genie, 02/12, commit `c4d3614`, inclinação diária):**
+    - **S&P 500:** s ficou entre −0,62 e −0,71 nos 5 pregões com superfície do 07. O rolamento do skew explicava
+      três quartos da relação entre spot e vol:
+
+      | vol do S&P 500 | desvio | correlação com o spot | beta por 1% do spot |
+      | :--- | ---: | ---: | ---: |
+      | ATM | 0,95 ponto | −0,87 | −0,89 ponto |
+      | strike fixo | 0,52 ponto | −0,39 | −0,22 ponto |
+
+      No COE (mercado de 01/12, participação 114,32%, 252 DU), com EWMA:
+      - VaR conjunto de 11.874 (1,19% do nominal), contra 9.203 (0,92%) com a vol ATM;
+      - diversificação de −36%, contra −57%;
+      - vol sozinha: 2.398, contra 5.516;
+      - "tempos normais": 11.418 (1,14%);
+      - pior cenário histórico: 05/11 (−1,54%).
+    - **Ibovespa:** a inclinação diária ficou entre −1,52 e +0,87, com mediana −0,13. É ruído da superfície rala a
+      63 DU. Com ela:
+      - em 26/11 (+5,9%), s = −1,52 deu um rolamento de 9 pontos, e a vol a strike fixo subiu 3,2 pontos num dia de
+        alta forte;
+      - a correlação spot x vol ficou +0,51;
+      - o VaR conjunto foi a 20.277 (2,03% do nominal), acima da soma dos isolados.
+  - **Decisão de 02/12: a inclinação é a mediana da série** (skew constante; `variacoes(..., inclinacao="mediana")`,
+    o padrão). A diária fica como opção (`"diaria"`), e a ATM, com `None`. No S&P 500, as duas quase coincidem; no
+    Ibovespa, a mediana tira o ruído e o efeito de amplificação nos dias de choque.
 
 **B3. Gregas do COE**
 - Delta, gamma, vega por prazo, theta, DV01 por vértice, sensibilidade ao spread do emissor (CS01) e delta de

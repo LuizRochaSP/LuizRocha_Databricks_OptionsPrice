@@ -113,8 +113,8 @@ class TestSeriesEVariacoes(unittest.TestCase):
     def test_vol_a_strike_fixo(self):
         s = self.s
         self.assertTrue((s["inclinacao"].abs() > 0.05).all())  # o sorriso do fixture tem inclinação no ATM
-        v = variacoes(s)
-        self.assertEqual(v.attrs["vol"], "strike fixo")
+        v = variacoes(s, inclinacao="diaria")
+        self.assertEqual((v.attrs["vol"], v.attrs["inclinacao"]), ("strike fixo", "diária"))
         # A variação é a da vol no forward de ontem, na superfície de hoje: o que o produto sente com a superfície
         # sticky strike do motor (a menos da curvatura do sorriso entre os dois forwards).
         prazo = 63 / 252
@@ -125,14 +125,25 @@ class TestSeriesEVariacoes(unittest.TestCase):
             self.assertAlmostEqual(v["vol"].iloc[i - 1] * math.sqrt(v["du"].iloc[i - 1]), direto, delta=3e-4)
         # Sem a inclinação, a vol fica ATM; a diferença entre as duas é o rolamento do skew, s·Δln S.
         atm = variacoes(s.drop(columns="inclinacao"))
-        self.assertEqual(atm.attrs["vol"], "ATM")
+        self.assertEqual((atm.attrs["vol"], atm.attrs["inclinacao"]), ("ATM", None))
+        pd.testing.assert_frame_equal(variacoes(s, inclinacao=None), atm)
         np.testing.assert_allclose(atm["vol"] * np.sqrt(atm["du"]), np.diff(s["vol"].to_numpy()), atol=1e-15)
         rolamento = s["inclinacao"].to_numpy()[1:] * np.diff(np.log(s["spot"].to_numpy()))
         np.testing.assert_allclose((atm["vol"] - v["vol"]) * np.sqrt(v["du"]), rolamento, atol=1e-15)
-        buraco = s.copy()
-        buraco.loc[buraco.index[1], "inclinacao"] = np.nan
+        # O padrão é a inclinação mediana (skew constante): um dia com a inclinação fora da curva não pesa, e um
+        # buraco na coluna não impede a conta.
+        ruidosa = s.copy()
+        ruidosa.loc[ruidosa.index[2], "inclinacao"] = 5.0
+        ruidosa.loc[ruidosa.index[1], "inclinacao"] = np.nan
+        mediana = variacoes(ruidosa)
+        s_med = float(np.nanmedian(ruidosa["inclinacao"]))
+        self.assertEqual((mediana.attrs["vol"], mediana.attrs["inclinacao"]), ("strike fixo", s_med))
+        np.testing.assert_allclose((atm["vol"] - mediana["vol"]) * np.sqrt(v["du"]),
+                                   s_med * np.diff(np.log(s["spot"].to_numpy())), atol=1e-15)
         with self.assertRaises(ValueError):
-            variacoes(buraco)
+            variacoes(ruidosa, inclinacao="diaria")
+        with self.assertRaises(ValueError):
+            variacoes(s, inclinacao="local")
 
     def test_variacoes_com_buraco(self):
         v = variacoes(self.s)
