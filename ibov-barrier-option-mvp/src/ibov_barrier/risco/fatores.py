@@ -1,12 +1,29 @@
-"""Fatores de risco do Ibovespa e a covariância EWMA (B2 do plano de COE, primeira parte).
+"""Fatores de risco, a covariância EWMA e os choques de evento (B2 do plano de COE).
 
-Os fatores saem do próprio histórico (`tabelas.ler_historico` → `diario`): uma rodada aprovada por pregão.
+**Ibovespa.** Os fatores saem do próprio histórico (`tabelas.ler_historico` → `diario`): uma rodada aprovada por
+pregão.
 
 | Fator | Série | Variação diária |
 | :--- | :--- | :--- |
 | `spot` | spot do Ibovespa do RESULTS | log-retorno |
 | `vol` | vol ATM (no forward) no prazo `prazo_vol_du`, pela mesma regra da vol do COE | em pontos de vol (decimal) |
 | `taxa` | taxa DI pré efetiva no prazo `prazo_taxa_du`, pela curva do RESULTS | em bp |
+
+**S&P 500 em reais** (segunda parte):
+
+| Fator | Série | Variação diária |
+| :--- | :--- | :--- |
+| `spot` | fechamentos do S&P 500 (`spx_fechamentos.parquet` do notebook 09) | log-retorno |
+| `cambio` | PTAX venda (`ptax.parquet` do notebook 09) | log-retorno |
+| `vol` | vol ATM do S&P 500 a 63 DU (`vol_atm_no_prazo`: painel do notebook 08 e histórico do 07) | decimal |
+| `taxa` | a mesma taxa DI do Ibovespa | em bp |
+
+As séries se juntam nas datas que todas têm. O fechamento do S&P 500 (17h ou 18h de Brasília) e a PTAX (13h) não são
+simultâneos: a correlação diária entre eles sai menor, em módulo, que a semanal (a do notebook 09).
+
+**Fatores de premissa.** Um fator sem histórico entra na covariância por `com_premissa`, com desvio diário e
+correlação com um fator que tem histórico: y = β·x + ε, β = ρ·σ_y/σ_x. É o caso do spread do emissor (sem série de
+mercado) e da vol de um ativo enquanto o histórico for curto.
 
 O mercado de cada pregão é reconstruído com `estado_ibov` a partir das tabelas do histórico: a superfície e a curva são
 as que o COE usaria naquele dia.
@@ -23,12 +40,12 @@ normais", `covariancia_ewma(..., aparar=k)` corta cada variação em ±k desvios
 absolutos) antes da recursão e lista o que cortou; `eventos` lista os dias acima desse limite. Os choques de evento
 ficam para os cenários históricos (`pnl_historico`, em `var.py`): cada variação real aplicada ao produto de hoje.
 
-Fatores conjuntos do S&P 500 e do câmbio (séries do notebook 09) e o spread do emissor ficam para a segunda parte.
+Choques de vol e de curva por prazo (ou PCA) ficam para a terceira parte.
 """
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -37,7 +54,20 @@ from ibov_barrier.risco.tabelas import Historico
 
 DU_ANO = 252
 FATORES = ("spot", "vol", "taxa")
+# Como cada fator varia: log-retorno, diferença do nível (decimal) ou diferença em bp de uma taxa em decimal.
+TIPOS = {"spot": "log", "cambio": "log", "vol": "nivel", "taxa": "bp", "spread": "bp"}
 LAMBDA_EWMA = 0.94
+
+
+def _fatores_de(colunas, fatores=None) -> tuple[str, ...]:
+    """Os fatores pedidos, ou as colunas que são fatores conhecidos, na ordem das colunas."""
+    if fatores is None:
+        return tuple(c for c in colunas if c in TIPOS)
+    fatores = tuple(fatores)
+    desconhecidos = [f for f in fatores if f not in TIPOS]
+    if desconhecidos:
+        raise ValueError(f"fatores desconhecidos: {desconhecidos} (conhecidos: {list(TIPOS)})")
+    return fatores
 
 
 def objetos_da_execucao(historico: Historico, run_id: str, mercado: str = "ibov") -> dict:
@@ -98,10 +128,11 @@ def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_d
     return serie
 
 
-def variacoes(series: pd.DataFrame, *, dias_uteis=None) -> pd.DataFrame:
-    """Variações diárias equivalentes entre pregões seguidos do histórico: log-retorno do spot, variação da vol (em
-    decimal) e da taxa (em bp), divididas por √n quando os pregões distam n dias úteis da B3.
+def variacoes(series: pd.DataFrame, *, dias_uteis=None, fatores=None) -> pd.DataFrame:
+    """Variações diárias equivalentes entre pregões seguidos do histórico: log-retorno do spot e do câmbio, variação
+    da vol (em decimal) e da taxa (em bp), divididas por √n quando os pregões distam n dias úteis da B3.
 
+    `fatores`: as colunas a variar (padrão: as colunas de `series` que estão em `TIPOS`).
     `dias_uteis(inicio, fim)`: DU em (inicio, fim]; padrão, o calendário da B3 (`dias_uteis_b3`).
 
     Uma data de mercado que não é pregão da B3 (feriado, fim de semana) é dado errado: sai da série antes das
@@ -111,25 +142,90 @@ def variacoes(series: pd.DataFrame, *, dias_uteis=None) -> pd.DataFrame:
 
     if dias_uteis is None:
         from ibov_barrier.produtos.rodada_spx import dias_uteis_b3 as dias_uteis
+    fatores = _fatores_de(series.columns, fatores)
     s = series.sort_index()
     s = s[~s.index.duplicated(keep="last")]
     pregao = [dias_uteis(d.date() - timedelta(days=1), d.date()) == 1 for d in s.index]
     fora = [d.date() for d, ok in zip(s.index, pregao) if not ok]
     s = s[pregao]
     if len(s) < 2:
-        vazia = pd.DataFrame(columns=["du", *FATORES])
+        vazia = pd.DataFrame(columns=["du", *fatores])
         vazia.attrs["fora_do_calendario"] = fora
         return vazia
     datas = [d.date() for d in s.index]
     du = np.array([dias_uteis(a, b) for a, b in zip(datas[:-1], datas[1:])], dtype=float)
     escala = 1.0 / np.sqrt(du)
-    saida = pd.DataFrame({"du": du.astype(int),
-                          "spot": np.diff(np.log(s["spot"].to_numpy(dtype=float))) * escala,
-                          "vol": np.diff(s["vol"].to_numpy(dtype=float)) * escala,
-                          "taxa": np.diff(s["taxa"].to_numpy(dtype=float)) * 1e4 * escala},
-                         index=s.index[1:])
+    colunas = {"du": du.astype(int)}
+    for f in fatores:
+        x = s[f].to_numpy(dtype=float)
+        tipo = TIPOS[f]
+        colunas[f] = (np.diff(np.log(x)) if tipo == "log" else np.diff(x) * (1e4 if tipo == "bp" else 1.0)) * escala
+    saida = pd.DataFrame(colunas, index=s.index[1:])
     saida.attrs["fora_do_calendario"] = fora
     return saida
+
+
+# ------------------------------------------------------------------------------- S&P 500 e câmbio
+
+def _tabela(fonte) -> pd.DataFrame:
+    return fonte.copy() if isinstance(fonte, pd.DataFrame) else pd.read_parquet(fonte)
+
+
+def _serie_por_data(df: pd.DataFrame, coluna: str, nome: str) -> pd.Series:
+    if not {"data", coluna} <= set(df.columns):
+        raise ValueError(f"a tabela {nome} precisa das colunas 'data' e {coluna!r}")
+    s = pd.Series(pd.to_numeric(df[coluna], errors="coerce").to_numpy(dtype=float),
+                  index=pd.DatetimeIndex(pd.to_datetime(df["data"])).normalize())
+    s = s[~s.index.duplicated(keep="last")]
+    return s[np.isfinite(s) & (s > 0)]
+
+
+def fechamentos_spx_cambio(spx, ptax) -> pd.DataFrame:
+    """Os fechamentos do S&P 500 e a PTAX venda do notebook 09, nas datas que os dois têm.
+
+    `spx`: `spx_fechamentos.parquet` (colunas `data`, `spx`) ou o DataFrame; `ptax`: `ptax.parquet` (`data`,
+    `ptax`). Saída: colunas `spot` e `cambio`, índice `market_date`. Feriado nos EUA (sem fechamento do S&P 500) ou no
+    Brasil (sem PTAX) fica de fora; nas variações, vira buraco.
+    """
+    s = _serie_por_data(_tabela(spx), "spx", "spx_fechamentos")
+    x = _serie_por_data(_tabela(ptax), "ptax", "ptax")
+    saida = pd.concat({"spot": s, "cambio": x}, axis=1, join="inner").sort_index()
+    saida.index.name = "market_date"
+    return saida
+
+
+def vol_atm_no_prazo(superficie: pd.DataFrame, prazo_du: int = 63) -> pd.Series:
+    """Vol ATM por pregão num prazo fixo (`prazo_du`/252 anos), a partir das vols por vencimento.
+
+    `superficie`: colunas `market_date`, `T` (anos) e `vol`, e `k` (log-moneyness). Com `k`, cada vencimento fica com
+    o ponto mais perto do dinheiro (a superfície do 07 no histórico, `Historico.superficie` do "spx"). Sem `k`, cada
+    linha já é a vol ATM de um vencimento (o painel do notebook 08, com `vol ATM novo` renomeada para `vol`).
+
+    No prazo, a variância total σ²T é linear em T entre os vencimentos vizinhos; antes do primeiro e depois do último,
+    a vol fica plana.
+    """
+    s = superficie.dropna(subset=["market_date", "T", "vol"])
+    s = s[(s["T"].astype(float) > 0) & (s["vol"].astype(float) > 0)]
+    if "k" in s.columns:
+        s = s.dropna(subset=["k"])
+        s = (s.assign(_distancia=s["k"].astype(float).abs()).sort_values("_distancia")
+             .groupby(["market_date", "T"], as_index=False).first())
+    alvo = prazo_du / DU_ANO
+    vols = {}
+    for data, g in s.groupby("market_date"):
+        g = g.sort_values("T")
+        t = g["T"].to_numpy(dtype=float)
+        v = g["vol"].to_numpy(dtype=float)
+        if alvo <= t[0]:
+            vols[pd.Timestamp(data)] = float(v[0])
+        elif alvo >= t[-1]:
+            vols[pd.Timestamp(data)] = float(v[-1])
+        else:
+            vols[pd.Timestamp(data)] = math.sqrt(float(np.interp(alvo, t, v * v * t)) / alvo)
+    serie = pd.Series(vols, name="vol", dtype=float).sort_index()
+    serie.index.name = "market_date"
+    serie.attrs["prazo_du"] = int(prazo_du)
+    return serie
 
 
 @dataclass(frozen=True)
@@ -143,6 +239,7 @@ class CovarianciaEWMA:
     ultima_data: pd.Timestamp | None
     aparar: float | None = None       # k desvios robustos; None = sem corte
     aparados: tuple = ()              # (data, fator, variação, valor usado) das variações cortadas
+    premissas: tuple = ()             # (fator, desvio diário, correlação, com qual fator) dos fatores sem histórico
 
     @property
     def desvios(self) -> pd.Series:
@@ -167,8 +264,9 @@ def desvio_robusto(x) -> float:
     return float(1.4826 * np.median(np.abs(x - np.median(x))))
 
 
-def eventos(variacoes_diarias: pd.DataFrame, *, k: float = 5.0, fatores=FATORES) -> pd.DataFrame:
+def eventos(variacoes_diarias: pd.DataFrame, *, k: float = 5.0, fatores=None) -> pd.DataFrame:
     """Os dias em que algum fator passou de k desvios robustos: as variações, quantos desvios e quais fatores."""
+    fatores = _fatores_de(variacoes_diarias.columns, fatores)
     v = variacoes_diarias.dropna(subset=list(fatores))
     linhas = []
     limites = {f: k * desvio_robusto(v[f]) for f in fatores}
@@ -182,13 +280,15 @@ def eventos(variacoes_diarias: pd.DataFrame, *, k: float = 5.0, fatores=FATORES)
     return pd.DataFrame(linhas, columns=colunas)
 
 
-def covariancia_ewma(variacoes_diarias: pd.DataFrame, *, fatores=FATORES, lam: float = LAMBDA_EWMA,
+def covariancia_ewma(variacoes_diarias: pd.DataFrame, *, fatores=None, lam: float = LAMBDA_EWMA,
                      inicio: int = 10, aparar: float | None = None) -> CovarianciaEWMA:
     """Σ_t = λ·Σ_{t-1} + (1 − λ)·x_t·x_tᵀ (média zero), a partir da covariância amostral (média zero) das primeiras
     `inicio` variações.
 
+    `fatores`: padrão, as colunas de `variacoes_diarias` que estão em `TIPOS`.
     `aparar=k`: antes, corta cada variação em ±k desvios robustos do seu fator (o risco "de tempos normais", sem os
     choques de evento); o que foi cortado fica em `aparados`."""
+    fatores = _fatores_de(variacoes_diarias.columns, fatores)
     if not 0.0 < lam < 1.0:
         raise ValueError("lambda entre 0 e 1")
     if aparar is not None and aparar <= 0:
@@ -214,3 +314,32 @@ def covariancia_ewma(variacoes_diarias: pd.DataFrame, *, fatores=FATORES, lam: f
     return CovarianciaEWMA(fatores=tuple(nomes), matriz=pd.DataFrame(sigma, index=nomes, columns=nomes), lam=float(lam),
                            observacoes=int(len(x)), ultima_data=ultima, aparar=aparar,
                            aparados=tuple(sorted(aparados, key=lambda a: (a[0], a[1]))))
+
+
+def com_premissa(covariancia: CovarianciaEWMA, fator: str, *, desvio: float, correlacao: float = 0.0,
+                 com: str = "spot") -> CovarianciaEWMA:
+    """Acrescenta à covariância um fator sem histórico, com desvio diário `desvio` (nas unidades de `TIPOS`) e
+    correlação `correlacao` com o fator `com`.
+
+    y = β·x_com + ε, com β = ρ·desvio/σ_com e ε independente de tudo: var(y) = desvio², a correlação de y com `com` é
+    ρ, e com os outros fatores sai pela de `com` (cov(y, x_j) = β·cov(x_com, x_j)). A matriz continua positiva
+    definida para |ρ| < 1. É o "beta da vol contra o spot" do plano, e o spread do emissor com ρ = 0.
+    """
+    if fator not in TIPOS:
+        raise ValueError(f"fator desconhecido: {fator!r}")
+    if fator in covariancia.fatores:
+        raise ValueError(f"o fator {fator!r} já está na covariância")
+    if not (np.isfinite(desvio) and desvio > 0) or not -1.0 < correlacao < 1.0:
+        raise ValueError("desvio positivo e correlação em (-1, 1)")
+    m = covariancia.matriz.to_numpy(dtype=float)
+    nomes = list(covariancia.fatores)
+    cruz = np.zeros(len(nomes))
+    if correlacao != 0.0:
+        if com not in nomes:
+            raise ValueError(f"o fator {com!r} não está na covariância")
+        j = nomes.index(com)
+        cruz = correlacao * desvio / math.sqrt(m[j, j]) * m[j, :]
+    nova = np.block([[m, cruz[:, None]], [cruz[None, :], np.array([[desvio * desvio]])]])
+    nomes.append(fator)
+    return replace(covariancia, fatores=tuple(nomes), matriz=pd.DataFrame(nova, index=nomes, columns=nomes),
+                   premissas=covariancia.premissas + ((fator, float(desvio), float(correlacao), com),))

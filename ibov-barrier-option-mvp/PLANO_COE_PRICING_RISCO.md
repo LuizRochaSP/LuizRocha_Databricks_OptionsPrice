@@ -789,7 +789,68 @@ decomposição foi conferida.
       lista os dias cortados;
     - cenários históricos: `pnl_historico` aplica cada variação real ao produto de hoje, com reprecificação
       completa.
-  - A vol ATM de 63 DU tem ruído próprio (20,1% → 14,3% → 20,3% entre 25 e 30/11): comparar 21, 42 e 63 DU.
+  - **As três visões na pasta real (Genie, 02/12; 77 pregões até 01/12, 76 variações).** COE de hoje: participação
+    64,66% na alta, cap 20%, 108 DU, nominal de 1 milhão. VaR e ES de 99% em 1 dia:
+
+    | | spot | vol | taxa | conjunto | % do nominal | diversificação |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | EWMA | 16.263 | 1.972 | 831 | 17.096 | 1,71% | −10% |
+    | "tempos normais" (±5 desvios robustos) | 12.060 | 1.973 | 511 | 11.765 | 1,18% | −19% |
+
+    - Desvios diários, EWMA e "tempos normais": spot 2,56% e 1,84%, vol 2,05 e 2,05 pontos, DI 14,0 e 8,6 bp. A visão
+      aparada fica 31% abaixo da EWMA, e não na metade: o choque de 26/11 (+5,9%) tem só 3 pregões, pesa muito na
+      EWMA e mal é cortado (5,9% → 5,5%).
+    - Correlações "tempos normais": spot x vol −0,30, spot x DI −0,37, vol x DI −0,16. Os sinais são os esperados.
+    - Dias de evento (> 5 desvios robustos): 05/10, 26/10 e 26/11 (os três confirmados), mais 27/10 (DI −21 bp, a
+      devolução de parte do dia anterior) e 19/11 (DI +22 bp). 7 variações cortadas, nenhuma de vol.
+    - **Cenários históricos:** o pior dia (26/10) custaria 4,02% do nominal ao COE de hoje; o segundo pior (28/10),
+      só 0,68%. A queda de 15% leva a participação para longe do dinheiro: perde-se o valor das opções (o título
+      protegido não depende do Ibovespa), mais o efeito da alta de 89 bp na taxa. A conta linear (participação ×
+      queda) daria uns 10%: é a convexidade que a reprecificação captura. Os melhores: 05/10 (+2,63%) e 26/11
+      (+2,14%).
+    - Com 76 dias, o quantil de 1% fica entre o pior e o segundo pior cenário: a lista histórica é teste de estresse,
+      não VaR.
+  - **Prazo da vol (decisão de 02/12): fica 63 DU.** Variações diárias da vol ATM:
+
+    | prazo | desvio amostral | desvio robusto | autocorrelação de 1 dia | vol média |
+    | ---: | ---: | ---: | ---: | ---: |
+    | 21 DU | 3,33 pontos | 1,88 | −0,14 | 24,85% |
+    | 42 DU | 2,26 | 1,60 | −0,02 | 24,61% |
+    | 63 DU | 1,79 | 1,36 | −0,18 | 23,72% |
+
+    - Nenhuma autocorrelação passa de 1,6 erro-padrão (1/√76 ≈ 0,115): não há sinal de ruído de medida em nenhum
+      prazo. Ruído puro daria perto de −0,5.
+    - O desvio cai com o prazo como T^−0,3 (1,88 → 1,36 de 21 para 63 DU), a queda típica da vol da vol no mercado.
+    - 63 DU tem o menor desvio e é o mais perto dos prazos de COE (71 a 108 DU), onde está a vega. A ida e volta de
+      25 a 30/11 (20,1% → 14,3% → 20,3%) fica como ponto a conferir.
+- **Segunda parte implementada em 02/12/2026** (S&P 500 em reais, câmbio e spread do emissor;
+  `test_risco_fatores_spx.py`, 8 testes):
+  - **Fatores genéricos.** `TIPOS` diz como cada fator varia: `spot` e `cambio` em log-retorno, `vol` em decimal,
+    `taxa` e `spread` em bp. `variacoes`, `eventos`, `covariancia_ewma` e `pnl_historico` usam as colunas que
+    encontram. O Ibovespa segue igual.
+  - **Séries do S&P 500 em reais:**
+    - `fechamentos_spx_cambio` junta os fechamentos do S&P 500 e a PTAX do notebook 09 (`spx_fechamentos.parquet`
+      e `ptax.parquet`, cerca de 2 anos) nas datas que os dois têm;
+    - `vol_atm_no_prazo` tira a vol ATM num prazo fixo (63 DU) das vols por vencimento: o ponto mais perto do
+      dinheiro e a variância total linear em T. Serve à superfície do 07 no histórico (desde 23/11) e ao painel do
+      notebook 08 (desde 03/08), que tem a vol ATM por vencimento;
+    - a taxa é a mesma DI do Ibovespa.
+  - **Fatores de premissa.** `com_premissa` acrescenta à covariância um fator sem série: y = β·x + ε, com β =
+    ρ·σ_y/σ_x. A parte histórica não muda, e a matriz segue positiva definida. Usos:
+    - o spread do emissor (premissa de 1 bp por dia, sem correlação);
+    - a vol do S&P 500 enquanto a série tiver menos de 40 variações (premissa de 0,8 ponto por dia, correlação de
+      −0,7 com o spot).
+  - **Cenários.** `cenarios_fatores` aceita o câmbio (`par`, `cambio`). `var_fatores` e `pnl_historico` chocam o
+    câmbio por `com_cambio` e o spread por `com_spread`. No COE Quanto, o fator câmbio dá zero: o câmbio é fixo no
+    contrato (o risco do câmbio fica na vega do câmbio e na correlação, do B3).
+  - **Cenários históricos longos:** as variações de spot e câmbio dos 2 anos do notebook 09 aplicadas ao COE de
+    hoje.
+  - **Limitações:**
+    - o fechamento do S&P 500 (17h ou 18h de Brasília) e a PTAX (13h) não são simultâneos, então a correlação
+      diária sai menor em módulo que a semanal;
+    - num feriado só nos EUA, a variação entre pregões entra dividida pela raiz dos DU da B3, e o S&P 500 andou um
+      pregão a menos;
+    - choques de vol e de curva por prazo (ou PCA) ficam para a terceira parte.
 
 **B3. Gregas do COE**
 - Delta, gamma, vega por prazo, theta, DV01 por vértice, sensibilidade ao spread do emissor (CS01) e delta de
