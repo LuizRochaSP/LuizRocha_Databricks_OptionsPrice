@@ -1175,6 +1175,38 @@ $$
     - se a superfície ajustada vira a do preço do COE em produção (o notebook 12 e o app passariam a ler os
       últimos 20 pregões);
     - se o critério do M5 passa a ser a zona verde do FRTB.
+- **Conferência da implementação em 02/12/2026** (Genie; Pull de `0a0a71b` para `08a2eae`; 36 s).
+  - **Pregões:** 81 no histórico, dos quais 4 ficam sem mercado e sem forma (21 a 24/09, curva com menos de 2
+    vértices). Sobram 77 pregões e 76 pares nas duas superfícies, sem erro.
+  - **A regra do calendário disparou em 8 pregões:**
+    - em vencimentos curtos (22, 15 e 14 DU, em agosto);
+    - em 03/09 (70 DU), 02/10 (50 DU) e 05/10 (49 DU);
+    - em 23/10 (95 DU, com 1 ponto) e 26/10 (51 DU, com 1 ponto a 49%), os casos previstos.
+
+    | Superfície | Resíduo / P&L | Sem eventos | Explicado | Spearman | KS | Δvol ATM: desvio, autocorrelação | Δvol cap: desvio, autocorrelação | COE: desvio da variação diária (R$) |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Do dia (a atual) | 49,5% | 58,3% | 83,0% | 0,850 | 0,079 | 2,10; −0,48 | 2,25; −0,52 | 2.786 |
+    | Ajustada (`08a2eae`) | 12,3% | 14,5% | 99,1% | 0,988 | 0,053 | 1,52; −0,13 | 1,45; −0,15 | 936 |
+
+  - **A implementação reproduz o teste.** O resíduo, o Spearman e o KS são os da regra vencedora (12,2%, 0,988 e
+    0,053). A regra do calendário deixou o ruído quase sem volta no dia seguinte: a autocorrelação no cap foi de
+    −0,23 para −0,15, com desvio de 1,35 para 1,45 ponto.
+  - **Valor do COE na emissão:** 1.320 R$ por milhão abaixo do da superfície do dia, na média. A diferença vai de
+    −5.945 (24/08) a +5.850 (27/11).
+  - **O que sobra** são os dias de movimento forte:
+
+    | Dia | Resíduo (R$) | Spot |
+    | :--- | ---: | ---: |
+    | 26/11 | +3.172 | +6,07% |
+    | 27/10 | +1.663 | |
+    | 26/10 | −1.472 | −13,88% |
+    | 27/11 | −1.240 | |
+    | 01/12 | −1.183 | −2,08% |
+
+    É a parte do sorriso que anda com o forward e que o fator de vol, medido num strike fixo, não vê.
+  - **Pelo critério do FRTB, o M5 passa com folga:** Spearman 0,988 e KS 0,053, contra os limites de 0,80 e 0,09.
+    O critério original ("resíduo pequeno", que eu esperava abaixo de 5%) não passa: o resíduo é de 12%, com 99%
+    da variância explicada.
 
 ### Fase C: estruturas de COE no motor
 
