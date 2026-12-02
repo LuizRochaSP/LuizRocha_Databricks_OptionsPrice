@@ -110,6 +110,30 @@ class TestSeriesEVariacoes(unittest.TestCase):
         dr = np.diff([x for _, _, _, x in PREGOES])
         np.testing.assert_allclose(np.diff(s["taxa"].to_numpy()), dr * (1 + s["taxa"].to_numpy()[1:]), rtol=2e-2)
 
+    def test_vol_a_strike_fixo(self):
+        s = self.s
+        self.assertTrue((s["inclinacao"].abs() > 0.05).all())  # o sorriso do fixture tem inclinação no ATM
+        v = variacoes(s)
+        self.assertEqual(v.attrs["vol"], "strike fixo")
+        # A variação é a da vol no forward de ontem, na superfície de hoje: o que o produto sente com a superfície
+        # sticky strike do motor (a menos da curvatura do sorriso entre os dois forwards).
+        prazo = 63 / 252
+        sups = [estado_ibov(objetos_da_execucao(self.h, r)).ativo("IBOV").vol for r in s["run_id"]]
+        for i in range(1, len(s)):
+            f_ontem = sups[i - 1].forward(prazo)
+            direto = sups[i].cotada(f_ontem, prazo)[0] - sups[i - 1].cotada(f_ontem, prazo)[0]
+            self.assertAlmostEqual(v["vol"].iloc[i - 1] * math.sqrt(v["du"].iloc[i - 1]), direto, delta=3e-4)
+        # Sem a inclinação, a vol fica ATM; a diferença entre as duas é o rolamento do skew, s·Δln S.
+        atm = variacoes(s.drop(columns="inclinacao"))
+        self.assertEqual(atm.attrs["vol"], "ATM")
+        np.testing.assert_allclose(atm["vol"] * np.sqrt(atm["du"]), np.diff(s["vol"].to_numpy()), atol=1e-15)
+        rolamento = s["inclinacao"].to_numpy()[1:] * np.diff(np.log(s["spot"].to_numpy()))
+        np.testing.assert_allclose((atm["vol"] - v["vol"]) * np.sqrt(v["du"]), rolamento, atol=1e-15)
+        buraco = s.copy()
+        buraco.loc[buraco.index[1], "inclinacao"] = np.nan
+        with self.assertRaises(ValueError):
+            variacoes(buraco)
+
     def test_variacoes_com_buraco(self):
         v = variacoes(self.s)
         self.assertEqual(v["du"].tolist(), [1, 1, 2])  # 27/11/2025 foi pregão sem rodada

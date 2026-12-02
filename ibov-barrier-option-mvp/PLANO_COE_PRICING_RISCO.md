@@ -851,6 +851,49 @@ decomposição foi conferida.
     - num feriado só nos EUA, a variação entre pregões entra dividida pela raiz dos DU da B3, e o S&P 500 andou um
       pregão a menos;
     - choques de vol e de curva por prazo (ou PCA) ficam para a terceira parte.
+  - **Na pasta real (Genie, 02/12):**
+    - **Fontes:**
+      - S&P 500 x PTAX: 496 datas, de 18/11/2024 a 30/11/2026;
+      - painel do notebook 08: 80 pregões (03/08 a 23/11);
+      - histórico do 07: 4 pregões (23/11 a 30/11).
+
+      Em 23/11, que está nas duas fontes, a vol ATM de 63 DU deu 19,84% nas duas: a junção é exata. São 73
+      variações conjuntas, com a vol do histórico (sem premissa).
+    - **Dias de evento:**
+      - 05/10: câmbio −4,7% e DI −33 bp;
+      - 26/10: câmbio +8,8% e DI +89 bp;
+      - 27/10: DI −21 bp;
+      - 05/11: S&P 500 −4,45% e vol +5,4 pontos;
+      - 19/11: S&P 500 −2,0%, vol +2,7, câmbio +1,35% e DI +22 bp. Foi um dia de aversão a risco global, o que
+        explica o DI de 19/11;
+      - 27/11: câmbio −4,2% por dia em 2 DU, a queda do dólar de 26 e 27/11 (o 26/11 foi feriado nos EUA).
+    - **Desvios EWMA:** spot 1,21%, câmbio 1,81%, vol 1,40 ponto, DI 15,1 bp. Correlações: spot x vol −0,95 e
+      câmbio x DI +0,80.
+    - **COE do S&P 500 em reais** (mercado de 30/11, participação 112,2%, cap 20%, 252 DU). VaR de 99% em 1 dia,
+      EWMA:
+      - por fator: spot 12.710, vol 5.087, DI 2.977, spread 178 e câmbio 0 (Quanto);
+      - conjunto: 9.228 (0,92% do nominal), contra 20.952 da soma dos isolados, uma diversificação de −56%;
+      - "tempos normais": 9.242.
+    - **Cenários históricos:**
+      - conjuntos: o pior é 05/11 (−1,07% do nominal); 26/10 custa só 0,46%, porque só o DI pesa;
+      - longos, só spot e câmbio: o pior é 04/04/2025 (S&P 500 −6,2%, −2,67% do nominal), e o melhor, 09/04/2025
+        (+9,1%, +4,14%). São os dias da crise das tarifas de abril de 2025. Os retornos batem com a história, o que
+        valida a série do notebook 09.
+    - **Ibovespa com o spread do emissor:** o spread soma 82 (0,01% do nominal); o conjunto fica em 17.072.
+    - **Vol do Ibovespa em 26/11:** caiu nos três prazos (21 DU 16,50%, 42 DU 13,74%, 63 DU 14,28%) e voltou em
+      27 e 30/11. Foi um movimento da superfície inteira, e não da interpolação a 63 DU.
+  - **Correção (02/12): a vol a strike fixo.** A diversificação de −56% vem da correlação −0,95 entre o spot e a vol
+    ATM, num COE comprado em vega: quando o spot cai, a vol sobe e compensa. Mas a superfície do motor é "sticky
+    strike". A variação da vol ATM inclui o rolamento do skew, ou seja, o ATM andando pelo sorriso junto com o spot
+    (≈ s·Δln S, com s = ∂σ/∂ln K no ATM). Nos strikes do produto, esse rolamento não acontece, e aplicá-lo como
+    deslocamento paralelo superestima a compensação.
+    - `series_diarias` passa a guardar a inclinação s do sorriso no ATM (diferença central de ±2% em ln K, pela
+      regra da vol do COE).
+    - `inclinacao_no_prazo` tira s da superfície do 07 (reta da vol contra k em ±2%, interpolada em T).
+    - Com a coluna `inclinacao`, `variacoes` usa a vol a strike fixo, ΔATM − s·Δln S. No teste, ela bate com a vol
+      de hoje no forward de ontem menos a vol de ontem.
+    - No S&P 500, o painel do 08 só tem a vol ATM. Os pregões sem superfície do 07 usam a mediana de s, uma
+      aproximação de skew constante.
 
 **B3. Gregas do COE**
 - Delta, gamma, vega por prazo, theta, DV01 por vértice, sensibilidade ao spread do emissor (CS01) e delta de

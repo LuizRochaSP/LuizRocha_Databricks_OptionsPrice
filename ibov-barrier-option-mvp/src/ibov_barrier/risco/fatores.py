@@ -25,6 +25,17 @@ simultâneos: a correlação diária entre eles sai menor, em módulo, que a sem
 correlação com um fator que tem histórico: y = β·x + ε, β = ρ·σ_y/σ_x. É o caso do spread do emissor (sem série de
 mercado) e da vol de um ativo enquanto o histórico for curto.
 
+**Vol a strike fixo.** A superfície do motor é "sticky strike": o choque de spot não move a vol nos strikes do
+produto, e só o fator vol a desloca. A variação da vol ATM mistura duas coisas:
+
+    ATM_t − ATM_{t−1} = [σ_t(F_{t−1}) − σ_{t−1}(F_{t−1})] + [σ_t(F_t) − σ_t(F_{t−1})],
+
+a mudança da vol num strike fixo e o rolamento do skew (o ATM anda pela curva do sorriso junto com o spot), que é
+≈ s_t·ln(F_t/F_{t−1}), com s_t = ∂σ/∂ln K no ATM. Aplicar a variação ATM inteira como deslocamento paralelo conta o
+rolamento duas vezes: com skew negativo, a vol "sobe" além do que subiu nos strikes do produto quando o spot cai, e
+a correlação spot x vol sai mais negativa do que a do produto. Quando a série tem a coluna `inclinacao` (s_t),
+`variacoes` usa a primeira parte: Δvol = ΔATM − s_t·Δln S.
+
 O mercado de cada pregão é reconstruído com `estado_ibov` a partir das tabelas do histórico: a superfície e a curva são
 as que o COE usaria naquele dia.
 
@@ -53,6 +64,7 @@ import pandas as pd
 from ibov_barrier.risco.tabelas import Historico
 
 DU_ANO = 252
+H_INCLINACAO = 0.02  # ±2% em ln K em volta do forward para a inclinação do sorriso no ATM
 FATORES = ("spot", "vol", "taxa")
 # Como cada fator varia: log-retorno, diferença do nível (decimal) ou diferença em bp de uma taxa em decimal.
 TIPOS = {"spot": "log", "cambio": "log", "vol": "nivel", "taxa": "bp", "spread": "bp"}
@@ -97,8 +109,17 @@ def objetos_da_execucao(historico: Historico, run_id: str, mercado: str = "ibov"
             "surface_data": superficie.reset_index(drop=True)}
 
 
+def _inclinacao(superficie, prazo: float) -> float:
+    """∂σ/∂ln K no forward, por diferença central de ±`H_INCLINACAO`, pela regra da vol do COE."""
+    f = superficie.forward(prazo)
+    cima = superficie.cotada(f * math.exp(H_INCLINACAO), prazo)[0]
+    baixo = superficie.cotada(f * math.exp(-H_INCLINACAO), prazo)[0]
+    return (cima - baixo) / (2.0 * H_INCLINACAO)
+
+
 def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_du: int = 126) -> pd.DataFrame:
-    """Uma linha por pregão (a rodada aprovada mais nova): spot, vol ATM e taxa DI pré efetiva nos prazos pedidos.
+    """Uma linha por pregão (a rodada aprovada mais nova): spot, vol ATM, a inclinação do sorriso no ATM
+    (`inclinacao`, para a vol a strike fixo) e a taxa DI pré efetiva nos prazos pedidos.
 
     `historico` pode ser o completo ou já o `diario(h, "ibov")`.
 
@@ -119,11 +140,16 @@ def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_d
         mercado = estado.ativo("IBOV")
         prazo_vol = prazo_vol_du / DU_ANO
         superficie = mercado.vol
-        vol = superficie.cotada(superficie.forward(prazo_vol), prazo_vol)[0] if callable(superficie) else superficie
+        if callable(superficie):
+            vol = superficie.cotada(superficie.forward(prazo_vol), prazo_vol)[0]
+            inclinacao = _inclinacao(superficie, prazo_vol)
+        else:
+            vol, inclinacao = superficie, 0.0
         taxa = float(np.expm1(estado.curva("BRL").taxa_em(prazo_taxa_du / DU_ANO)))
         linhas.append({"market_date": pd.Timestamp(data), "run_id": run_id, "spot": float(mercado.spot),
-                       "vol": float(vol), "taxa": taxa})
-    serie = pd.DataFrame(linhas, columns=["market_date", "run_id", "spot", "vol", "taxa"]).set_index("market_date")
+                       "vol": float(vol), "inclinacao": float(inclinacao), "taxa": taxa})
+    colunas = ["market_date", "run_id", "spot", "vol", "inclinacao", "taxa"]
+    serie = pd.DataFrame(linhas, columns=colunas).set_index("market_date")
     serie.attrs.update(prazo_vol_du=int(prazo_vol_du), prazo_taxa_du=int(prazo_taxa_du), descartadas=descartadas)
     return serie
 
@@ -134,6 +160,9 @@ def variacoes(series: pd.DataFrame, *, dias_uteis=None, fatores=None) -> pd.Data
 
     `fatores`: as colunas a variar (padrão: as colunas de `series` que estão em `TIPOS`).
     `dias_uteis(inicio, fim)`: DU em (inicio, fim]; padrão, o calendário da B3 (`dias_uteis_b3`).
+
+    Com as colunas `inclinacao` e `spot`, a vol varia a strike fixo: ΔATM − s_t·Δln S (ver o início do módulo);
+    `attrs["vol"]` diz qual ("strike fixo" ou "ATM"). A inclinação não pode ter buracos.
 
     Uma data de mercado que não é pregão da B3 (feriado, fim de semana) é dado errado: sai da série antes das
     variações e fica listada em `attrs["fora_do_calendario"]`.
@@ -160,8 +189,16 @@ def variacoes(series: pd.DataFrame, *, dias_uteis=None, fatores=None) -> pd.Data
         x = s[f].to_numpy(dtype=float)
         tipo = TIPOS[f]
         colunas[f] = (np.diff(np.log(x)) if tipo == "log" else np.diff(x) * (1e4 if tipo == "bp" else 1.0)) * escala
+    strike_fixo = "vol" in fatores and "inclinacao" in s.columns and "spot" in s.columns
+    if strike_fixo:
+        inclinacao = s["inclinacao"].to_numpy(dtype=float)
+        if not np.isfinite(inclinacao).all():
+            raise ValueError("a inclinação tem buracos: preencha-a ou tire a coluna (a vol fica ATM)")
+        rolamento = inclinacao[1:] * np.diff(np.log(s["spot"].to_numpy(dtype=float)))
+        colunas["vol"] = colunas["vol"] - rolamento * escala
     saida = pd.DataFrame(colunas, index=s.index[1:])
     saida.attrs["fora_do_calendario"] = fora
+    saida.attrs["vol"] = "strike fixo" if strike_fixo else "ATM"
     return saida
 
 
@@ -225,6 +262,31 @@ def vol_atm_no_prazo(superficie: pd.DataFrame, prazo_du: int = 63) -> pd.Series:
     serie = pd.Series(vols, name="vol", dtype=float).sort_index()
     serie.index.name = "market_date"
     serie.attrs["prazo_du"] = int(prazo_du)
+    return serie
+
+
+def inclinacao_no_prazo(superficie: pd.DataFrame, prazo_du: int = 63, *, faixa: float = H_INCLINACAO) -> pd.Series:
+    """∂σ/∂ln K no ATM por pregão, num prazo fixo: em cada vencimento, a reta de mínimos quadrados da vol contra
+    k = ln(K/F) nos pontos com |k| ≤ `faixa`; no prazo, linear em T entre os vencimentos vizinhos (plana fora deles).
+
+    `superficie`: colunas `market_date`, `T`, `k` e `vol` (a superfície do 07 no histórico). Um vencimento com menos
+    de 2 valores de k na faixa não entra. Serve à vol a strike fixo do S&P 500 (`variacoes` com `inclinacao`).
+    """
+    s = superficie.dropna(subset=["market_date", "T", "k", "vol"])
+    s = s[(s["T"].astype(float) > 0) & (s["vol"].astype(float) > 0) & (s["k"].astype(float).abs() <= faixa)]
+    alvo = prazo_du / DU_ANO
+    saida = {}
+    for data, g in s.groupby("market_date"):
+        ts, inclinacoes = [], []
+        for t, fatia in g.groupby("T"):
+            k = fatia["k"].to_numpy(dtype=float)
+            if len(np.unique(k)) >= 2:
+                ts.append(float(t))
+                inclinacoes.append(float(np.polyfit(k, fatia["vol"].to_numpy(dtype=float), 1)[0]))
+        if ts:
+            saida[pd.Timestamp(data)] = float(np.interp(alvo, ts, inclinacoes))
+    serie = pd.Series(saida, name="inclinacao", dtype=float).sort_index()
+    serie.index.name = "market_date"
     return serie
 
 

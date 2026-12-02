@@ -21,7 +21,8 @@ if HAS_DEPS:
     from ibov_barrier.produtos.base import saida
     from ibov_barrier.produtos.mercado import CurvaChocada, CurvaPlana, EstadoMercado, MercadoAtivo, MercadoCambio
     from ibov_barrier.risco import (CovarianciaEWMA, cenarios_fatores, com_premissa, covariancia_ewma,
-                                    fechamentos_spx_cambio, pnl_historico, var_fatores, variacoes, vol_atm_no_prazo)
+                                    fechamentos_spx_cambio, inclinacao_no_prazo, pnl_historico, var_fatores, variacoes,
+                                    vol_atm_no_prazo)
 
 SPOT_SPX = 6_800.0
 CAMBIO = 5.35
@@ -117,6 +118,27 @@ class TestSeriesSpxCambio(unittest.TestCase):
         self.assertAlmostEqual(vol_atm_no_prazo(painel).loc["2026-11-30"], v.loc["2026-11-30"], places=12)
         # Antes do primeiro vencimento, plana também.
         self.assertAlmostEqual(vol_atm_no_prazo(painel, prazo_du=21).loc["2026-11-30"], 0.20, places=12)
+
+    def test_inclinacao_no_prazo(self):
+        # vol = a + b·k + 2·k²: com k simétrico na faixa de ±2%, a reta de mínimos quadrados tem inclinação b.
+        ks = (-0.05, -0.02, -0.01, 0.0, 0.01, 0.02, 0.05)
+        linhas = [{"market_date": pd.Timestamp("2026-11-30"), "T": t, "k": k, "vol": 0.2 + b * k + 2.0 * k * k}
+                  for t, b in ((0.2, -0.8), (0.3, -0.6)) for k in ks]
+        # Outro pregão com um vencimento só com 1 ponto na faixa (não entra) e outro com 2.
+        linhas += [{"market_date": pd.Timestamp("2026-12-01"), "T": 0.1, "k": k, "vol": 0.2 - 3.0 * k}
+                   for k in (-0.05, 0.0, 0.05)]
+        linhas += [{"market_date": pd.Timestamp("2026-12-01"), "T": 0.4, "k": k, "vol": 0.2 - 0.5 * k}
+                   for k in (-0.01, 0.01)]
+        s = inclinacao_no_prazo(pd.DataFrame(linhas), prazo_du=63)
+        self.assertEqual(s.name, "inclinacao")
+        self.assertAlmostEqual(s.loc["2026-11-30"], -0.7, places=10)   # T = 0,25, no meio de 0,2 e 0,3
+        self.assertAlmostEqual(s.loc["2026-12-01"], -0.5, places=10)   # só o vencimento de 0,4 entra: plana
+        # Na série do S&P 500, a inclinação faz a vol variar a strike fixo.
+        serie = pd.DataFrame({"spot": [7000.0, 6930.0], "vol": [0.18, 0.20], "inclinacao": [-0.7, -0.7]},
+                             index=pd.to_datetime(["2026-11-30", "2026-12-01"]))
+        v = variacoes(serie)
+        self.assertEqual(v.attrs["vol"], "strike fixo")
+        self.assertAlmostEqual(v["vol"].iloc[0], 0.02 + 0.7 * math.log(0.99), places=12)
 
 
 @unittest.skipUnless(HAS_DEPS, "scipy ou exchange_calendars ausente")

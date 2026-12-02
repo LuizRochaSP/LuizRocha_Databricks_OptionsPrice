@@ -312,6 +312,7 @@ Na branch `feature/coe-pricing-risco`, a fase B (risco por reprecificação: B0,
 choque de 1%); e 1 em `test_dashboard_app.py` (os dois VaR no app). O total vai a 574. A primeira parte do B2
 (fatores do Ibovespa, covariância EWMA e VaR por fator) trouxe mais 12, em `test_risco_fatores.py`: 586. A
 segunda parte (S&P 500 em reais, câmbio e spread do emissor) trouxe mais 8, em `test_risco_fatores_spx.py`: 594.
+A vol a strike fixo (sem o rolamento do skew) trouxe mais 2, um em cada um desses dois módulos: 596.
 
 | Módulo de teste | Testes | O que cobre |
 | :--- | ---: | :--- |
@@ -344,8 +345,8 @@ segunda parte (S&P 500 em reais, câmbio e spread do emissor) trouxe mais 8, em 
 | `test_risco_tabelas.py` | 10 | leitor do histórico (B0): tabelas da pasta de resultados, regras de aprovação, uma rodada por pregão, erros sem derrubar a leitura |
 | `test_risco_var.py` | 16 | VaR por reprecificação (B1): mesmos cenários do delta-gamma, vanilla com resposta exata, grade PCHIP, toque da barreira pela ponte browniana, COE, contrato de referência do 03 e a célula do 03 (falha sem derrubar o RISK) |
 | `test_risco_gregas.py` | 5 | gregas do COE (B3): vega por vencimento, câmbio no Quanto, soma dos DV01 por vértice, relatório e JSON |
-| `test_risco_fatores.py` | 12 | fatores do Ibovespa (B2): mercado remontado das tabelas, séries diárias, variações com buraco no calendário, covariância EWMA (inteira e aparada nos choques de evento), cenários conjuntos e históricos, curva chocada e VaR por fator com a diversificação |
-| `test_risco_fatores_spx.py` | 8 | fatores do S&P 500 em reais (B2): fechamentos do S&P 500 e PTAX por data, vol ATM num prazo fixo (superfície do 07 e painel do 08), fator de premissa na covariância, câmbio e spread nos cenários conjuntos e históricos, câmbio zero no COE Quanto |
+| `test_risco_fatores.py` | 13 | fatores do Ibovespa (B2): mercado remontado das tabelas, séries diárias, vol a strike fixo, variações com buraco no calendário, covariância EWMA (inteira e aparada nos choques de evento), cenários conjuntos e históricos, curva chocada e VaR por fator com a diversificação |
+| `test_risco_fatores_spx.py` | 9 | fatores do S&P 500 em reais (B2): fechamentos do S&P 500 e PTAX por data, vol ATM e inclinação do sorriso num prazo fixo (superfície do 07 e painel do 08), fator de premissa na covariância, câmbio e spread nos cenários conjuntos e históricos, câmbio zero no COE Quanto |
 | `test_markets_ibov.py` | 6 | adaptador IBOV contra as próprias células do notebook 01 |
 | `test_credentials.py` | 6 | chave da ThetaData: ordem das fontes, nunca exposta em log |
 | `test_b3_arquivos.py` | 5 | ZIP da B3 truncado não passa por "já baixado" |
