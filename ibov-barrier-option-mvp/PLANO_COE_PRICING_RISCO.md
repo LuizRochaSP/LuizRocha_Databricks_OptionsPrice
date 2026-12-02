@@ -918,6 +918,21 @@ decomposição foi conferida.
   - **Decisão de 02/12: a inclinação é a mediana da série** (skew constante; `variacoes(..., inclinacao="mediana")`,
     o padrão). A diária fica como opção (`"diaria"`), e a ATM, com `None`. No S&P 500, as duas quase coincidem; no
     Ibovespa, a mediana tira o ruído e o efeito de amplificação nos dias de choque.
+  - **Com a mediana, na pasta real (Genie, 02/12, commit `dc2d3f6`).** VaR de 99% em 1 dia, EWMA:
+
+    | COE | vol ATM | vol a strike fixo (mediana) | "tempos normais" (mediana) | pior cenário histórico |
+    | :--- | ---: | ---: | ---: | :--- |
+    | Ibovespa (64,66%, 108 DU; s = −0,13) | 17.072 (1,71%) | 17.718 (1,77%) | 12.269 (1,23%) | 26/10: −4,18% |
+    | S&P 500 (114,32%, 252 DU; s = −0,67) | 9.203 (0,92%) | 11.883 (1,19%) | 11.421 (1,14%) | 05/11: −1,54% |
+
+    - Ibovespa: a vol a strike fixo variou −2,1 pontos em 05/10, −7,5 em 26/10 e −5,1 em 26/11. Pela ATM, tinham
+      sido −3,1, −5,7 e −5,8.
+    - O VaR conjunto volta a ficar abaixo da soma dos isolados (diversificação de −7%).
+    - **O B2 fica assim:** os fatores paralelos (spot, vol a strike fixo a 63 DU, DI a 126 DU, câmbio e spread),
+      EWMA e "tempos normais", e os cenários históricos.
+    - Ficam para depois:
+      - os choques de vol e de curva por prazo (ou PCA);
+      - a taxa no prazo de cada produto.
 
 **B3. Gregas do COE**
 - Delta, gamma, vega por prazo, theta, DV01 por vértice, sensibilidade ao spread do emissor (CS01) e delta de
@@ -949,6 +964,29 @@ $$
 - O resíduo $\varepsilon$ é um controle de qualidade. Um resíduo grande indica uma grega errada ou um fator de
   mercado fora do modelo.
 - **Teste:** em movimentos pequenos, o resíduo tende a zero.
+- **Implementado em 02/12/2026** (`risco/explicacao.py`; `test_risco_explicacao.py`, 6 testes):
+  - **P&L real.** `explicar_pnl` reprecifica o produto de ontem nos dois mercados: V(hoje, com os DU andados) −
+    V(ontem).
+  - **Fatores medidos entre os dois dias**, no prazo que falta ao produto (o rolamento ao longo do prazo fica no
+    theta):
+    - ΔS;
+    - Δσ, a vol a strike fixo no forward de ontem;
+    - Δr, a taxa no prazo do produto, na convenção do `deslocar` da curva;
+    - Δs, o spread; ΔX, o câmbio.
+  - **Três explicações, três resíduos:**
+    - **Taylor**, pelas gregas de ontem. O `residuo_taylor` é o erro das gregas mais os termos cruzados;
+    - **por fator**, cada fator sozinho por reprecificação. O `residuo_por_fator` são os termos cruzados mais a
+      forma;
+    - **fatores juntos.** O `residuo_forma` é a mudança de forma da superfície e da curva que os fatores paralelos
+      não veem.
+  - **Na série.** `explicar_serie` aplica isso a pregões seguidos, com um produto emitido em cada "ontem", e
+    `resumo_explicacao` mede cada resíduo: média, fração do P&L, variância explicada e o maior.
+  - **Testes:**
+    - num mercado plano, os fatores juntos refazem o mercado de hoje (`residuo_forma` = 0);
+    - com metade do movimento, os resíduos caem para menos de 35%;
+    - no COE Quanto, o câmbio não explica nada;
+    - nos 4 pregões sintéticos, os resíduos ficam de 1% a 3% do P&L.
+  - `fatores.estados_diarios` monta o mercado de cada pregão. O `series_diarias` passou a usá-lo.
 
 ### Fase C: estruturas de COE no motor
 

@@ -122,26 +122,40 @@ def _inclinacao(superficie, prazo: float) -> float:
     return (cima - baixo) / (2.0 * H_INCLINACAO)
 
 
+def estados_diarios(historico: Historico, *, spread_emissor_bp: float = 0.0) -> tuple[list, list]:
+    """O mercado do Ibovespa de cada pregão (a rodada aprovada mais nova), remontado por `estado_ibov`.
+
+    Devolve `(estados, descartadas)`: `estados` é uma lista de `(market_date, run_id, EstadoMercado)` em ordem de
+    data; um pregão cujo mercado não se remonta (a curva das rodadas de 21 a 24/09/2026, na transição do schema, tem
+    menos de 2 vértices válidos) vai para `descartadas`, com o motivo.
+    """
+    from ibov_barrier.produtos.rodada import estado_ibov
+    from ibov_barrier.risco.tabelas import diario
+
+    dia = diario(historico, "ibov")
+    estados, descartadas = [], []
+    for run_id, data in zip(dia.execucoes["run_id"], dia.execucoes["market_date"]):
+        try:
+            estado = estado_ibov(objetos_da_execucao(dia, run_id), spread_emissor_bp=spread_emissor_bp)
+        except ValueError as exc:  # dado da rodada (curva ou superfície) que não monta um mercado
+            descartadas.append({"market_date": pd.Timestamp(data), "run_id": run_id, "motivo": str(exc)})
+            continue
+        estados.append((pd.Timestamp(data), run_id, estado))
+    return estados, descartadas
+
+
 def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_du: int = 126) -> pd.DataFrame:
     """Uma linha por pregão (a rodada aprovada mais nova): spot, vol ATM, a inclinação do sorriso no ATM
     (`inclinacao`, para a vol a strike fixo) e a taxa DI pré efetiva nos prazos pedidos.
 
     `historico` pode ser o completo ou já o `diario(h, "ibov")`.
 
-    Um pregão cujo mercado não se remonta (a curva das rodadas de 21 a 24/09/2026, na transição do schema, tem menos
-    de 2 vértices válidos) sai da série e fica em `attrs["descartadas"]`, com o motivo: nas variações, vira buraco.
+    Um pregão cujo mercado não se remonta sai da série e fica em `attrs["descartadas"]`, com o motivo
+    (`estados_diarios`): nas variações, vira buraco.
     """
-    from ibov_barrier.produtos.rodada import estado_ibov
-    from ibov_barrier.risco.tabelas import diario
-
-    dia = diario(historico, "ibov")
-    linhas, descartadas = [], []
-    for run_id, data in zip(dia.execucoes["run_id"], dia.execucoes["market_date"]):
-        try:
-            estado = estado_ibov(objetos_da_execucao(dia, run_id))
-        except ValueError as exc:  # dado da rodada (curva ou superfície) que não monta um mercado
-            descartadas.append({"market_date": pd.Timestamp(data), "run_id": run_id, "motivo": str(exc)})
-            continue
+    estados, descartadas = estados_diarios(historico)
+    linhas = []
+    for data, run_id, estado in estados:
         mercado = estado.ativo("IBOV")
         prazo_vol = prazo_vol_du / DU_ANO
         superficie = mercado.vol
@@ -151,7 +165,7 @@ def series_diarias(historico: Historico, *, prazo_vol_du: int = 63, prazo_taxa_d
         else:
             vol, inclinacao = superficie, 0.0
         taxa = float(np.expm1(estado.curva("BRL").taxa_em(prazo_taxa_du / DU_ANO)))
-        linhas.append({"market_date": pd.Timestamp(data), "run_id": run_id, "spot": float(mercado.spot),
+        linhas.append({"market_date": data, "run_id": run_id, "spot": float(mercado.spot),
                        "vol": float(vol), "inclinacao": float(inclinacao), "taxa": taxa})
     colunas = ["market_date", "run_id", "spot", "vol", "inclinacao", "taxa"]
     serie = pd.DataFrame(linhas, columns=colunas).set_index("market_date")
