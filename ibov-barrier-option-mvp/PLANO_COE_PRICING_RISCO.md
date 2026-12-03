@@ -1237,6 +1237,36 @@ $$
     - o prazo padrão continua o da superfície do dia (na ajustada, um vencimento de 1 ponto já vira uma grade);
     - sem ajuste possível, o preço usa a superfície do dia, com aviso.
   - **Testes:** 616, com 4 novos e os do app (AppTest) atualizados.
+- **Conferência da integração em 03/12/2026** (Genie, Pull de `08a2eae` para `c38cac6`, 89 s):
+  - **Pelo SDK, como o app:** 11,3 s e 48 downloads para a rodada e os 20 pregões, com a mesma forma da pasta local.
+  - **COE de referência em 01/12** (proteção 100%, cap 20%, margem de 1,5% a.a., custos padrão):
+
+    | Prazo | Participação: ajustada | Participação: do dia | Margem do mesmo termsheet na do dia (alvo) | Vol strike; cap: ajustada | Vol strike; cap: do dia |
+    | :--- | ---: | ---: | ---: | ---: | ---: |
+    | 108 DU (padrão do app) | 59,66% | 64,66% | 0,97% (0,64%) | 21,38; 20,36 | 20,38; 22,04 |
+    | 252 DU | 98,40% | 112,53% | 2,66% (1,50%) | 23,59; 21,67 | 20,38; 22,04 |
+
+    - Em 108 DU, a superfície do dia punha a vol do cap acima da do strike. Os dois ficam fora dos strikes com
+      dados (vol plana) e o vencimento tem arbitragem de borboleta. A ajustada tem o skew negativo da forma
+      (b = −0,061). A call spread fica mais cara e a participação cai 5 pontos.
+  - **A forma do preço não bateu com a do risco** em 8 dos 10 últimos pregões (até 0,0054 no b e 0,0032 no c).
+    - **Causa provável:** `forma_recente` pegava as 20 execuções mais novas, na ordem dos arquivos, e
+      `formas_diarias` pega as 20 datas de mercado mais recentes. Uma data antiga refeita depois entra na janela do
+      preço no lugar de uma recente. Em 01/12, a janela do preço ia de 28/10 a 01/12, intervalo com 23 pregões,
+      mas tinha só 20.
+    - **Correção (`beff784`):**
+      - a janela passa a ser a das datas de mercado;
+      - a leitura segue a ordem dos arquivos e para quando o carimbo de execução fica antes da data mais antiga da
+        janela, porque uma rodada não roda antes da data de mercado dela;
+      - um teste novo refaz uma data antiga depois das outras, e o código antigo falha nele.
+  - **O prazo além do último vencimento.** Em 01/12, o último vencimento da ajustada é o de 132 DU, com 1 ponto. A do
+    dia tira esse vencimento, porque tem menos de 3 pontos.
+    - O COE de 252 DU sai desse nível: vol ATM de 23,6%, contra 21,4% em 108 DU.
+    - O teste do B4 mediu o COE de 108 DU, não o prazo depois do último vencimento.
+    - A conferência seguinte mede a vol e o valor do COE em 252 DU com três regras de nível:
+      - ≥ 1 ponto, a regra atual;
+      - ≥ 3 pontos;
+      - híbrida: ≥ 1 ponto até o último vencimento de ≥ 3 pontos, nada depois dele.
 
 ### Fase C: estruturas de COE no motor
 
