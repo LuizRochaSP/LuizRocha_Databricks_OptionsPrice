@@ -278,6 +278,64 @@ class TestSerieAjustada(unittest.TestCase):
             self.assertIn("não aprovada para risco", lista[0][1])
             self.assertEqual(sum(r is not None for r, _ in lista), 5)
 
+    def test_janela_por_data_de_mercado(self):
+        # O pregão 0 refeito depois do pregão 4 (carimbo mais novo, outra inclinação): ele troca a rodada da data 0,
+        # mas não entra na janela de 2 no lugar do pregão 2. A janela é a das datas de mercado, como no risco. Cada
+        # pregão tem outra inclinação, para a mediana mudar com a janela (no fixture de cima, a forma é a mesma).
+        with tempfile.TemporaryDirectory() as tmp:
+            for dias, quando, inclinacao in ((0, (0, 21), 0.00), (1, (1, 21), 0.05), (2, (2, 21), -0.04),
+                                             (4, (4, 21), 0.10), (0, (5, 9), -0.12)):
+                _gravar_inclinado(Path(tmp), dias, quando, inclinacao)
+            f = formas_diarias(ler_historico(tmp), janela=2)
+            self.assertEqual(len(f), 4)
+            self.assertEqual(len(set(np.round(f["b"], 6))), 4)
+            pasta = _Contadora(tmp)
+            for i, data in enumerate(f["market_date"]):
+                forma, prov = forma_recente(pasta, ate=data.date(), janela=2)
+                self.assertAlmostEqual(forma.b, f["forma_b"].iloc[i], places=12)
+                self.assertAlmostEqual(forma.c, f["forma_c"].iloc[i], places=12)
+                self.assertEqual(prov["forma_de"], f["market_date"].iloc[max(i - 1, 0)].date().isoformat())
+            # No último pregão: lê a refeita (data 0), o 4 e o 2 (validação e RESULTS de cada), e para no carimbo
+            # do pregão 1, anterior à data 2: as datas mais antigas não entram na janela.
+            pasta.leituras = 0
+            forma_recente(pasta, ate=f["market_date"].iloc[-1].date(), janela=2)
+            self.assertEqual(pasta.leituras, 6)
+
+
+def _gravar_inclinado(pasta: Path, dias: int, quando: tuple[int, int], inclinacao: float) -> None:
+    """Uma rodada aprovada do pregão `DATA_MERCADO + dias`, executada `quando = (dias, hora)` depois de
+    DATA_MERCADO, com o skew do fixture somado de `inclinacao` × k."""
+    data = (DATA_MERCADO + timedelta(days=dias)).isoformat()
+    execucao = DATA_MERCADO + timedelta(days=quando[0])
+    carimbo = f"{execucao:%Y%m%d}_{quando[1]:02d}0000"
+    sup = _superficie()
+    sup["implied_vol"] = sup["implied_vol"] + inclinacao * sup["log_moneyness"]
+    results = pasta / f"RESULTS_superficieVol_{carimbo}.csv"
+    write_bundle(results, {"metadata": _metadata(data), "curve": _curva(), "surface_data": sup})
+    (pasta / f"VALIDATION_superficieVol_{carimbo}.json").write_text(json.dumps({
+        "schema_version": 1, "decision": "APROVADO", "approved_for_risk": True, "fail_count": 0, "warn_count": 0,
+        "results_file": results.name, "market_date": data,
+        "results_sha256": hashlib.sha256(results.read_bytes()).hexdigest()}), encoding="utf-8")
+
+
+class _Contadora:
+    """A pasta local, contando as leituras (como os downloads do app pelo SDK)."""
+
+    def __init__(self, base):
+        from ibov_barrier.produtos.rodada import como_pasta
+
+        self._pasta, self.leituras = como_pasta(base), 0
+
+    def nomes(self):
+        return self._pasta.nomes()
+
+    def ler(self, nome):
+        self.leituras += 1
+        return self._pasta.ler(nome)
+
+    def caminho(self, nome):
+        return self._pasta.caminho(nome)
+
 
 if __name__ == "__main__":
     unittest.main()

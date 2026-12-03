@@ -53,9 +53,9 @@ O mínimo de pontos vale depois da limpeza. `regra_01` usa todos os pontos, como
 
 **Superfície ajustada (B4, 02/12).** Com `forma_sorriso`, `estado_ibov` troca os pontos do dia pelo ajuste conjunto
 do sorriso (`produtos.sorriso`): o nível de cada vencimento do dia, a forma dada e uma grade de k. A limpeza e a
-regra acima valem sobre a grade. A forma é a mediana dos últimos 20 pregões: `forma_recente(pasta, ate=data)` lê as
-rodadas aprovadas da janela (`rodadas_aprovadas`) para o preço (notebook 12 e app); `risco.formas_diarias` faz a
-mesma conta sobre o histórico, para o risco.
+regra acima valem sobre a grade. A forma é a mediana dos últimos 20 pregões (por data de mercado):
+`forma_recente(pasta, ate=data)` lê as rodadas aprovadas da janela para o preço (notebook 12 e app);
+`risco.formas_diarias` faz a mesma conta sobre o histórico, para o risco.
 
 **Duas bases de tempo.** O T da superfície é ACT/365 (dias corridos / 365, notebook 01). O prazo dos produtos do
 IBOV é DU/252, a base da curva DI. `estado_ibov` converte o prazo pelo calendário da B3 a partir da data de mercado:
@@ -252,39 +252,60 @@ def _rodada_conferida(fonte: Pasta, nome: str, validacao: dict, prefixo: str, ig
     return Rodada(fonte.caminho(nome), fonte.caminho(results), sha, validacao, objetos, tuple(ignoradas))
 
 
-def rodadas_aprovadas(pasta: Pasta | Path | str, prefixo: str = "superficieVol", *, ate: date | None = None):
-    """As rodadas aprovadas, uma por data de mercado (a validação aprovada mais nova da data), da data mais recente
-    para a mais antiga, até `ate` (inclusive). Gerador de `(rodada, motivo)`: lê cada RESULTS só quando chega nele.
+def _rodadas_por_execucao(fonte: Pasta, prefixo: str, limite: date | None, parar=None):
+    """As rodadas aprovadas de `fonte`, uma por data de mercado (a validação aprovada mais nova da data), até `limite`
+    (inclusive), na ordem dos arquivos: do carimbo de execução mais novo para o mais antigo. Gerador de
+    `(carimbo, data, rodada, motivo)`, que lê cada arquivo só quando chega nele e termina antes de ler o primeiro
+    carimbo em que `parar(carimbo)` é verdadeiro.
 
-    Uma validação não aprovada, ilegível ou cujo RESULTS não confere vem com `rodada = None` e o motivo, e a data fica
-    para uma validação mais antiga. Diferente de `ultima_rodada_aprovada`, uma falha de integridade não para tudo:
-    aqui a rodada é uma entre várias (a forma do sorriso de `forma_recente`).
+    Uma validação não aprovada, ilegível ou cujo RESULTS não confere (ausente, alterado, de outro schema ou ilegível)
+    vem com `rodada = None` e o motivo (`data = None` se a própria validação é ilegível), e a data fica para uma
+    validação mais antiga: a mesma escolha de `risco.diario` sobre o histórico.
     """
-    fonte = como_pasta(pasta)
     padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
     datados = sorted(((c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))), reverse=True)
-    limite = None if ate is None else date.fromisoformat(str(ate)[:10])
     vistas = set()
-    for _, nome in datados:
+    for carimbo, nome in datados:
+        if parar is not None and parar(carimbo):
+            return
         try:
             validacao = json.loads(fonte.ler(nome).decode("utf-8"))
             data = date.fromisoformat(str(validacao.get("market_date"))[:10])
         except Exception as exc:  # uma evidência ilegível não derruba a janela
-            yield None, f"{nome}: {type(exc).__name__}: {exc}"
+            yield carimbo, None, None, f"{nome}: {type(exc).__name__}: {exc}"
             continue
         if (limite is not None and data > limite) or data in vistas:
             continue
         motivo = _motivo_reprovacao(validacao)
         if motivo:
-            yield None, f"{nome}: {motivo}"
+            yield carimbo, data, None, f"{nome}: {motivo}"
             continue
         try:
             rodada = _rodada_conferida(fonte, nome, validacao, prefixo)
         except RuntimeError as exc:
-            yield None, f"{nome}: {exc}"
+            yield carimbo, data, None, f"{nome}: {exc}"
+            continue
+        except Exception as exc:  # RESULTS ilegível: fica de fora, como em `risco.ler_historico`
+            yield carimbo, data, None, f"{nome}: {type(exc).__name__}: {exc}"
             continue
         vistas.add(data)
-        yield rodada, ""
+        yield carimbo, data, rodada, ""
+
+
+def rodadas_aprovadas(pasta: Pasta | Path | str, prefixo: str = "superficieVol", *, ate: date | None = None):
+    """As rodadas aprovadas, uma por data de mercado (a validação aprovada mais nova da data), até `ate` (inclusive).
+    Gerador de `(rodada, motivo)`: lê cada RESULTS só quando chega nele.
+
+    A ordem é a dos arquivos, do carimbo de execução mais novo para o mais antigo. Normalmente é a das datas de
+    mercado, mas uma rodada refeita depois (o backfill de uma data antiga) vem na posição do carimbo dela.
+
+    Uma validação não aprovada, ilegível ou cujo RESULTS não confere vem com `rodada = None` e o motivo, e a data fica
+    para uma validação mais antiga. Diferente de `ultima_rodada_aprovada`, uma falha de integridade não para tudo:
+    aqui a rodada é uma entre várias (a forma do sorriso de `forma_recente`).
+    """
+    limite = None if ate is None else date.fromisoformat(str(ate)[:10])
+    for _, _, rodada, motivo in _rodadas_por_execucao(como_pasta(pasta), prefixo, limite):
+        yield rodada, motivo
 
 
 def forma_recente(pasta: Pasta | Path | str, *, ate: date, janela: int = JANELA_FORMA) -> tuple[FormaSorriso, dict]:
@@ -292,32 +313,42 @@ def forma_recente(pasta: Pasta | Path | str, *, ate: date, janela: int = JANELA_
     ajustada nos últimos `janela` pregões do IBOV com ajuste, `ate` incluído, sem olhar o futuro. É a mesma conta de
     `risco.formas_diarias`, lendo só as rodadas da janela.
 
-    Um pregão entra se a rodada é aprovada, o mercado se monta (`estado_ibov`) e o ajuste do dia sai. Devolve a forma
-    e a proveniência (b, c, pregões, primeira e última data, os pulados). `ValueError` se nenhum pregão entra.
+    Um pregão entra se a rodada é aprovada, o mercado se monta (`estado_ibov`) e o ajuste do dia sai. A janela são as
+    `janela` datas de mercado mais recentes com ajuste, e não as últimas execuções: uma data antiga refeita depois
+    tem um carimbo novo, mas só entra se for uma dessas datas. A leitura para quando o carimbo de execução fica antes
+    da data mais antiga da janela: uma rodada não roda antes da data de mercado dela, então as mais antigas não entram.
+
+    Devolve a forma e a proveniência (b, c, pregões, primeira e última data, os pulados da janela). `ValueError` se
+    nenhum pregão entra.
     """
     if int(janela) < 1:
         raise ValueError("a janela da forma deve ter pelo menos 1 pregão")
-    formas, datas, puladas = [], [], []
-    for rodada, motivo in rodadas_aprovadas(pasta, ate=ate):
+    janela = int(janela)
+    limite = date.fromisoformat(str(ate)[:10])
+    formas, puladas = {}, []  # data de mercado -> forma do dia; (data, motivo)
+
+    def parar(carimbo) -> bool:  # executada antes da data mais antiga da janela: as datas dela também são
+        return len(formas) >= janela and carimbo.date() < sorted(formas)[-janela]
+
+    for _, data, rodada, motivo in _rodadas_por_execucao(como_pasta(pasta), "superficieVol", limite, parar):
         if rodada is None:
-            puladas.append(motivo)
+            puladas.append((data, motivo))
             continue
         try:
             estado_ibov(rodada)
             ajuste = ajustar_sorriso(rodada.objetos["surface_data"])
         except ValueError as exc:
-            puladas.append(f"{rodada.data_mercado}: {exc}")
+            puladas.append((data, f"{data}: {exc}"))
             continue
-        formas.append(ajuste.forma)
-        datas.append(rodada.data_mercado)
-        if len(formas) == int(janela):
-            break
+        formas[data] = ajuste.forma
     if not formas:
-        raise ValueError(f"nenhum pregão aprovado do IBOV com ajuste do sorriso até {ate}: " + "; ".join(puladas))
-    forma = forma_mediana(formas)
-    return forma, {"superficie": "ajustada", "forma_b": forma.b, "forma_c": forma.c, "forma_pregoes": len(formas),
-                   "forma_janela": int(janela), "forma_de": min(datas).isoformat(),
-                   "forma_ate": max(datas).isoformat(), "forma_pulados": puladas}
+        raise ValueError(f"nenhum pregão aprovado do IBOV com ajuste do sorriso até {ate}: "
+                         + "; ".join(m for _, m in puladas))
+    datas = sorted(formas)[-janela:]
+    forma = forma_mediana([formas[d] for d in datas])
+    return forma, {"superficie": "ajustada", "forma_b": forma.b, "forma_c": forma.c, "forma_pregoes": len(datas),
+                   "forma_janela": janela, "forma_de": datas[0].isoformat(), "forma_ate": datas[-1].isoformat(),
+                   "forma_pulados": [m for d, m in puladas if d is None or d >= datas[0]]}
 
 
 # ----------------------------------------------------------------------------------- bases de tempo
