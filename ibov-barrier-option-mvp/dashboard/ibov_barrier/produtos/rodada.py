@@ -1,13 +1,20 @@
 """Mercado de uma rodada aprovada do pipeline (etapa A5 do plano de COE; regra da vol revista no A6).
 
-**Rodada aprovada.** `ultima_rodada_aprovada(pasta)` lê a evidência `VALIDATION_<prefixo>_*.json` mais recente e
-aplica as exigências do notebook 03:
+**Rodada aprovada.** `ultima_rodada_aprovada(pasta)` escolhe a evidência `VALIDATION_<prefixo>_*.json` aprovada da
+data de mercado mais recente (na mesma data, a de execução mais nova) e aplica as exigências do notebook 03:
 - schema 1, FAIL = 0, aprovada para risco, decisão APROVADO ou APROVADO COM RESSALVAS;
 - o RESULTS da validação existe e tem o SHA-256 registrado (um RESULTS alterado depois da validação é recusado);
 - RESULTS no schema 2 do notebook 01, com a mesma data de mercado da validação.
 
-Uma evidência não aprovada é pulada (e listada em `ignoradas`). Uma falha de integridade (SHA-256, arquivo ausente,
-datas divergentes) para tudo: o estruturador precisa saber, e a rodada anterior não entra no lugar sem aviso.
+Uma evidência não aprovada é pulada (e listada em `ignoradas` se passaria na frente da escolhida). Uma falha de
+integridade (SHA-256, arquivo ausente, datas divergentes) para tudo: o estruturador precisa saber, e a rodada anterior
+não entra no lugar sem aviso.
+
+**Pela data de mercado (04/12/2026).** Até aqui valia a execução mais nova. Uma data antiga refeita depois (os
+backfills de outubro, as datas de 28/10, 30/10 e 06/11 refeitas em 12/11/2026 à tarde) passava na frente da rodada do
+dia até a rodada seguinte: o app e o notebook 12 precificariam com o mercado de 28/10. Uma rodada não roda antes da
+data de mercado dela, então a leitura vai do carimbo mais novo para o mais antigo e para quando o carimbo chega na data
+escolhida.
 
 **Pasta.** A `pasta` pode ser um caminho local (os notebooks) ou qualquer objeto com `nomes()`, `ler(nome)` e
 `caminho(nome)` (o protocolo `Pasta`). O app lê o Workspace pelo SDK com uma pasta assim (A7), e as exigências acima
@@ -197,36 +204,52 @@ def _motivo_reprovacao(validacao: dict) -> str | None:
     return None
 
 
+def _data_da_validacao(validacao: dict) -> date | None:
+    try:
+        return date.fromisoformat(str(validacao.get("market_date"))[:10])
+    except ValueError:
+        return None
+
+
 def ultima_rodada_aprovada(pasta: Pasta | Path | str, prefixo: str = "superficieVol", *,
                            arquivo_validacao: str | None = None) -> Rodada:
-    """A rodada aprovada mais recente em `pasta` (ou a de `arquivo_validacao`, para backfill).
+    """A rodada aprovada da data de mercado mais recente em `pasta`, a de execução mais nova nessa data (ou a de
+    `arquivo_validacao`, para backfill). Uma data antiga refeita depois não passa na frente (ver o docstring do módulo).
 
     `pasta`: caminho local ou um objeto `Pasta` (o Workspace lido pelo SDK, no app).
     """
     fonte = como_pasta(pasta)
-    padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
     if arquivo_validacao:
-        candidatos = [arquivo_validacao]
         if arquivo_validacao not in fonte.nomes():
             raise RuntimeError(f"Validação não encontrada: {fonte.caminho(arquivo_validacao)}")
-    else:
-        datados = [(c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))]
-        candidatos = [nome for _, nome in sorted(datados, reverse=True)]
-        if not candidatos:
-            raise RuntimeError(f"Nenhuma validação VALIDATION_{prefixo}_*.json em {fonte.caminho('')}. "
-                               "Rode o pipeline (01 e 02) antes.")
-
-    ignoradas = []
-    for nome in candidatos:
-        validacao = json.loads(fonte.ler(nome).decode("utf-8"))
+        validacao = json.loads(fonte.ler(arquivo_validacao).decode("utf-8"))
         motivo = _motivo_reprovacao(validacao)
         if motivo:
-            if arquivo_validacao:
-                raise RuntimeError(f"{nome} não está aprovada: {motivo}")
-            ignoradas.append(f"{nome}: {motivo}")
-            continue
-        return _rodada_conferida(fonte, nome, validacao, prefixo, tuple(ignoradas))
-    raise RuntimeError("Nenhuma validação aprovada: " + "; ".join(ignoradas))
+            raise RuntimeError(f"{arquivo_validacao} não está aprovada: {motivo}")
+        return _rodada_conferida(fonte, arquivo_validacao, validacao, prefixo)
+
+    padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
+    datados = sorted(((c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))), reverse=True)
+    if not datados:
+        raise RuntimeError(f"Nenhuma validação VALIDATION_{prefixo}_*.json em {fonte.caminho('')}. "
+                           "Rode o pipeline (01 e 02) antes.")
+    escolhida, reprovadas = None, []  # (data, carimbo, nome, validacao); (data, carimbo, texto)
+    for carimbo, nome in datados:
+        if escolhida is not None and carimbo.date() <= escolhida[0]:
+            break  # executada na data escolhida ou antes: a data de mercado dela não é mais recente
+        validacao = json.loads(fonte.ler(nome).decode("utf-8"))
+        data = _data_da_validacao(validacao)
+        motivo = _motivo_reprovacao(validacao) or (None if data else "market_date ausente ou inválida")
+        if motivo:
+            reprovadas.append((data, carimbo, f"{nome}: {motivo}"))
+        elif escolhida is None or data > escolhida[0]:
+            escolhida = (data, carimbo, nome, validacao)
+    if escolhida is None:
+        raise RuntimeError("Nenhuma validação aprovada: " + "; ".join(texto for _, _, texto in reprovadas))
+    data, carimbo, nome, validacao = escolhida
+    # As reprovadas que passariam na frente: data mais recente, ou a mesma data executada depois.
+    ignoradas = tuple(texto for d, c, texto in reprovadas if d is None or (d, c) > (data, carimbo))
+    return _rodada_conferida(fonte, nome, validacao, prefixo, ignoradas)
 
 
 def _rodada_conferida(fonte: Pasta, nome: str, validacao: dict, prefixo: str, ignoradas: tuple = ()) -> Rodada:
