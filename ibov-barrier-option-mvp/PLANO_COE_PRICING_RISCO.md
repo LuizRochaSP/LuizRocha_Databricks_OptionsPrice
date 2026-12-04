@@ -1267,6 +1267,55 @@ $$
       - ≥ 1 ponto, a regra atual;
       - ≥ 3 pontos;
       - híbrida: ≥ 1 ponto até o último vencimento de ≥ 3 pontos, nada depois dele.
+- **Conferência da janela em 03/12/2026** (Genie, Pull de `c38cac6` para `c6c5894`, 150 s, rodada de 02/12):
+  - **A causa se confirmou.** A janela antiga, das 20 execuções mais novas, trocava 03/11 e 04/11 por 28/10 e 30/10,
+    refeitas em 12/11/2026 às 15h10 e às 14h55.
+    - Das rodadas escolhidas, 51 rodaram mais de 3 dias depois da data de mercado:
+      - os backfills de 17/10, 19/10 e 28/10, com datas de agosto a meados de outubro;
+      - as datas 28/10, 30/10 e 06/11, refeitas em 12/11;
+      - 19/11, rodada em 23/11, depois do feriado e do fim de semana.
+  - **Preço e risco batem:** a diferença na forma (b e c) é zero nos 10 últimos pregões.
+    - Pasta local: 8,3 s e 51 leituras.
+    - SDK: 13,3 s e 53 downloads, com a mesma rodada e a mesma forma.
+  - **COE de referência em 02/12**, ainda com o nível de 1 ponto. O padrão do app foi para 88 DU, o vencimento mais
+    longo da superfície do dia com 3 pontos.
+
+    | Prazo | Participação: ajustada | Participação: do dia | Vol strike; cap: ajustada | Vol strike; cap: do dia |
+    | :--- | ---: | ---: | ---: | ---: |
+    | 88 DU (padrão do app) | 52,63% | 53,17% | 21,59; 20,74 | 21,19; 20,57 |
+    | 108 DU | 59,41% | 58,85% | 20,60; 19,60 | 21,59; 20,57 |
+    | 252 DU | 95,67% | 98,23% | 21,72; 19,62 | 22,67; 21,05 |
+
+  - **O prazo longo, nos 78 pregões até 02/12.** A coluna de 3 pontos vale também para a regra híbrida, que deu os
+    mesmos números em todos os pregões: nenhum vencimento com menos de 3 pontos ficou antes do último com 3.
+
+    | Medida | Superfície do dia | Nível com ≥ 1 ponto | Nível com ≥ 3 pontos |
+    | :--- | ---: | ---: | ---: |
+    | Vol ATM em 252 DU: média | 24,12% | 23,31% | 24,05% |
+    | Vol ATM em 252 DU: desvio da variação diária | 1,73 ponto | 1,87 ponto | 1,60 ponto |
+    | Vol do cap em 252 DU: desvio da variação diária | 2,16 pontos | 1,80 ponto | 1,51 ponto |
+    | COE de 252 DU: desvio da variação diária | 9.301 R$ por milhão | 2.130 R$ por milhão | 1.529 R$ por milhão |
+    | B4 em 108 DU: resíduo; Spearman; KS | — | 12,2%; 0,988; 0,052 | 12,3%; 0,990; 0,065 |
+    | COE de 108 DU: desvio da variação diária | — | 935 R$ por milhão | 847 R$ por milhão |
+
+    - Em 55 dos 78 pregões, o último vencimento do ajuste tinha menos de 3 pontos.
+    - O último vencimento ficou em 109 DU na mediana com a regra de 1 ponto, e em 90 DU com a de 3 pontos.
+  - **Decisão do usuário (04/12/2026): o nível exige pelo menos 3 pontos** (`MIN_PONTOS_NIVEL = 3`).
+    - É a mesma exigência da superfície do dia.
+    - Depois do último vencimento com 3 pontos, a vol fica plana em T.
+    - O B4 continua na zona verde do FRTB: KS de 0,065, com limite de 0,09.
+  - **`ultima_rodada_aprovada` passa a escolher pela data de mercado.** Antes valia a execução mais nova.
+    - **O risco:** com a regra antiga, das 15h10 de 12/11 até a rodada da manhã seguinte, o app e o notebook 12
+      teriam usado o mercado de 28/10. Nos backfills de outubro, teriam usado datas de agosto e setembro. O app e o
+      notebook 12 ainda não existiam nessas datas.
+    - **A regra nova:**
+      - vale a data de mercado mais recente entre as validações aprovadas e, nessa data, a execução mais nova;
+      - a leitura para quando o carimbo chega na data escolhida;
+      - `ignoradas` lista só as reprovadas que passariam na frente.
+    - **Teste novo:** refaz uma data antiga depois da rodada do dia. O código antigo falha nele.
+  - 618 testes passaram.
+  - Falta a conferência no Genie: a regra nova no histórico de execuções, o B4 de 108 DU pelo código com 3 pontos e
+    o COE de referência. Depois vêm o merge no main e o deploy, este só com o OK do usuário.
 
 ### Fase C: estruturas de COE no motor
 
