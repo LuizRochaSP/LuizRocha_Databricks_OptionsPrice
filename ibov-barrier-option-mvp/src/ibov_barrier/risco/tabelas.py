@@ -57,7 +57,7 @@ COLUNAS_EXECUCOES = (CHAVES + ["executado_em", "results_file", "results_sha256",
                                "decisao", "pass_count", "warn_count", "fail_count", "sha_confere", "aprovada",
                                "motivo", "risk_file"]
                      + [f"risco_{k}" for k in _RISCO] + list(_METADATA) + ["pontos_superficie", "vencimentos"])
-COLUNAS_SUPERFICIE = CHAVES + ["T", "du", "vencimento", "k", "vol", "tipo", "strike", "forward"]
+COLUNAS_SUPERFICIE = CHAVES + ["T", "du", "vencimento", "k", "vol", "tipo", "strike", "forward", "negocios"]
 COLUNAS_CURVA = CHAVES + ["T", "du", "vencimento", "r", "q", "forward"]
 COLUNAS_QUANTO = CHAVES + ["cambio", "vol_cambio", "correlacao", "janela", "fonte_ptax"]
 
@@ -158,11 +158,12 @@ def _superficie(mercado: str, objetos: dict) -> pd.DataFrame:
     if mercado == "ibov":
         df = _colunas(objetos.get("surface_data"), {"T": "T", "tenor_bd": "du", "maturity": "vencimento",
                                                     "log_moneyness": "k", "implied_vol": "vol",
-                                                    "option_type": "tipo", "strike": "strike", "forward": "forward"})
+                                                    "option_type": "tipo", "strike": "strike", "forward": "forward",
+                                                    "trades": "negocios"})
     elif mercado == "spx":
         df = _colunas(objetos.get("options"), {"T": "T", "tenor_bd": "du", "expiration": "vencimento",
                                                "log_moneyness": "k", "implied_vol": "vol", "option_type": "tipo",
-                                               "strike": "strike", "forward": "forward"})
+                                               "strike": "strike", "forward": "forward", "trades": "negocios"})
     else:
         return pd.DataFrame(columns=COLUNAS_SUPERFICIE[len(CHAVES):])
     df["vencimento"] = [_data(v) for v in df["vencimento"]]
@@ -191,7 +192,9 @@ def _com_chaves(df: pd.DataFrame, run_id: str, mercado: str, data_mercado, colun
 
 
 def _junta(partes: list[pd.DataFrame], colunas: list[str]) -> pd.DataFrame:
-    partes = [p for p in partes if not p.empty]
+    # Sem as colunas inteiramente vazias de cada parte (o pandas avisa que vai mudar o tipo delas na concatenação);
+    # o reindex as devolve vazias no fim.
+    partes = [p.dropna(axis=1, how="all") for p in partes if not p.empty]
     if not partes:
         return pd.DataFrame(columns=colunas)
     return pd.concat(partes, ignore_index=True).reindex(columns=colunas)

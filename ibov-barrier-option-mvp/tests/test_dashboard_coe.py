@@ -150,6 +150,12 @@ class TestLeituraPeloSdk(unittest.TestCase):
             self.assertEqual(str(r.results_path), f"{base}/RESULTS_superficieVol_20261124_190000.csv")
             m = coe_tela.carregar_ibov(pasta)
             self.assertEqual((m.chave, m.ativo, m.quanto, m.prazo_padrao), ("ibov", "IBOV", None, 252))
+            # O preço usa a superfície ajustada (forma de 20 pregões, lida pelo SDK); a do dia fica para comparar.
+            self.assertEqual(m.proveniencia["superficie"], "ajustada")
+            self.assertEqual(m.proveniencia["forma_ate"], r.proveniencia()["market_date"])
+            self.assertIsNotNone(m.estado_dia)
+            self.assertTrue(any(a.startswith("Superfície ajustada") for a in m.estado.ativo("IBOV").vol.avisos))
+            self.assertFalse(any(a.startswith("Superfície ajustada") for a in m.estado_dia.ativo("IBOV").vol.avisos))
             self.assertEqual(m.nota_prazo, "Padrão de hoje: 252 DU, o vencimento mais longo com pelo menos 3 pontos "
                                            "na superfície.")
 
@@ -288,6 +294,8 @@ class TestPaginaNoAppTest(unittest.TestCase):
         self.assertEqual(metricas["Margem"], _pct_br(final.margem / final.nominal))
         self.assertTrue(any("Rodada aprovada: VALIDATION_superficieVol_20261124_190000.json" in c.value
                             for c in at.caption))
+        self.assertTrue(any("Superfície ajustada: forma do sorriso de" in c.value for c in at.caption))
+        self.assertTrue(any("Com a superfície do dia, o mesmo termsheet" in c.value for c in at.caption))
         self.assertEqual(len(at.get("plotly_chart")), 2)
 
     def test_spx_em_reais(self):

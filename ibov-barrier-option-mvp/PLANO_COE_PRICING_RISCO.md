@@ -759,6 +759,180 @@ decomposição foi conferida.
 
 - **Covariância:** EWMA diária com λ = 0,94 (RiskMetrics).
 - **Relatório:** VaR por fator, VaR conjunto e efeito da diversificação.
+- **Primeira parte implementada em 01/12/2026** (Ibovespa; `risco/fatores.py`, 10 testes):
+  - Séries diárias do próprio histórico (B0, uma rodada aprovada por pregão), com o mercado de cada dia remontado
+    por `estado_ibov`:
+    - `spot`;
+    - `vol` ATM no forward a 63 DU, pela regra da vol do COE;
+    - `taxa` DI pré efetiva a 126 DU.
+  - Variações diárias: log-retorno do spot, vol em decimal e taxa em bp. Entre pregões que distam n dias úteis (dia
+    sem rodada aprovada), a variação entra dividida por √n.
+  - Dado ruim não para a análise: uma data de mercado fora do calendário da B3 sai da série
+    (`attrs["fora_do_calendario"]`), e um pregão cujo mercado não se remonta também (`attrs["descartadas"]`, com o
+    motivo). Na pasta real, as rodadas de 21 a 24/09/2026 têm a curva com menos de 2 vértices válidos.
+  - `covariancia_ewma` (λ = 0,94, começando pela covariância das 10 primeiras variações); `cenarios_fatores` sorteia
+    a normal multivariada no horizonte.
+  - `var_fatores` reprecifica o COE com cada fator sozinho e com os três juntos: o spot por `com_spot`, a vol por
+    deslocamento paralelo e a taxa por `CurvaChocada` (deslocamento paralelo da taxa zero, aceita vetor de cenários).
+    A saída traz o VaR e o ES por fator, a soma dos isolados, o conjunto e a diversificação.
+  - Só fórmula fechada por enquanto (o COE de participação). Faltam o S&P 500 e o câmbio (séries do notebook 09), o
+    spread do emissor e os choques de vol e de curva por prazo.
+  - **Na pasta real (Genie, 01/12):** 76 pregões (03/08 a 30/11/2026; as 4 rodadas de 21 a 24/09 descartadas). Os
+    desvios EWMA saíram 2 a 3 vezes acima dos robustos (spot 2,59% contra 1,09% ao dia; DI 14,4 contra 3,5 bp), puxados
+    por choques reais das eleições de 2026, confirmados pelo usuário: 05/10 (Ibovespa +7,4%, DI −33 bp, vol −3,1 pontos,
+    depois do 1º turno), 26/10 (Ibovespa −14,9%, DI +89 bp, vol −5,6 pontos, depois do 2º turno) e 26/11 (Ibovespa
+    +5,9%). A vol cai depois do evento resolvido. VaR conjunto do COE de 30/11 (71 DU, cap 20%, participação 46,87%):
+    1,38% do nominal; diversificação −16%.
+  - **Decisão de 01/12:** os choques de evento ficam. Três visões:
+    - EWMA, a principal;
+    - "tempos normais": `covariancia_ewma(..., aparar=5)` corta as variações em ±5 desvios robustos, e `eventos`
+      lista os dias cortados;
+    - cenários históricos: `pnl_historico` aplica cada variação real ao produto de hoje, com reprecificação
+      completa.
+  - **As três visões na pasta real (Genie, 02/12; 77 pregões até 01/12, 76 variações).** COE de hoje: participação
+    64,66% na alta, cap 20%, 108 DU, nominal de 1 milhão. VaR e ES de 99% em 1 dia:
+
+    | | spot | vol | taxa | conjunto | % do nominal | diversificação |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | EWMA | 16.263 | 1.972 | 831 | 17.096 | 1,71% | −10% |
+    | "tempos normais" (±5 desvios robustos) | 12.060 | 1.973 | 511 | 11.765 | 1,18% | −19% |
+
+    - Desvios diários, EWMA e "tempos normais": spot 2,56% e 1,84%, vol 2,05 e 2,05 pontos, DI 14,0 e 8,6 bp. A visão
+      aparada fica 31% abaixo da EWMA, e não na metade: o choque de 26/11 (+5,9%) tem só 3 pregões, pesa muito na
+      EWMA e mal é cortado (5,9% → 5,5%).
+    - Correlações "tempos normais": spot x vol −0,30, spot x DI −0,37, vol x DI −0,16. Os sinais são os esperados.
+    - Dias de evento (> 5 desvios robustos): 05/10, 26/10 e 26/11 (os três confirmados), mais 27/10 (DI −21 bp, a
+      devolução de parte do dia anterior) e 19/11 (DI +22 bp). 7 variações cortadas, nenhuma de vol.
+    - **Cenários históricos:** o pior dia (26/10) custaria 4,02% do nominal ao COE de hoje; o segundo pior (28/10),
+      só 0,68%. A queda de 15% leva a participação para longe do dinheiro: perde-se o valor das opções (o título
+      protegido não depende do Ibovespa), mais o efeito da alta de 89 bp na taxa. A conta linear (participação ×
+      queda) daria uns 10%: é a convexidade que a reprecificação captura. Os melhores: 05/10 (+2,63%) e 26/11
+      (+2,14%).
+    - Com 76 dias, o quantil de 1% fica entre o pior e o segundo pior cenário: a lista histórica é teste de estresse,
+      não VaR.
+  - **Prazo da vol (decisão de 02/12): fica 63 DU.** Variações diárias da vol ATM:
+
+    | prazo | desvio amostral | desvio robusto | autocorrelação de 1 dia | vol média |
+    | ---: | ---: | ---: | ---: | ---: |
+    | 21 DU | 3,33 pontos | 1,88 | −0,14 | 24,85% |
+    | 42 DU | 2,26 | 1,60 | −0,02 | 24,61% |
+    | 63 DU | 1,79 | 1,36 | −0,18 | 23,72% |
+
+    - Nenhuma autocorrelação passa de 1,6 erro-padrão (1/√76 ≈ 0,115): não há sinal de ruído de medida em nenhum
+      prazo. Ruído puro daria perto de −0,5.
+    - O desvio cai com o prazo como T^−0,3 (1,88 → 1,36 de 21 para 63 DU), a queda típica da vol da vol no mercado.
+    - 63 DU tem o menor desvio e é o mais perto dos prazos de COE (71 a 108 DU), onde está a vega. A ida e volta de
+      25 a 30/11 (20,1% → 14,3% → 20,3%) fica como ponto a conferir.
+- **Segunda parte implementada em 02/12/2026** (S&P 500 em reais, câmbio e spread do emissor;
+  `test_risco_fatores_spx.py`, 8 testes):
+  - **Fatores genéricos.** `TIPOS` diz como cada fator varia: `spot` e `cambio` em log-retorno, `vol` em decimal,
+    `taxa` e `spread` em bp. `variacoes`, `eventos`, `covariancia_ewma` e `pnl_historico` usam as colunas que
+    encontram. O Ibovespa segue igual.
+  - **Séries do S&P 500 em reais:**
+    - `fechamentos_spx_cambio` junta os fechamentos do S&P 500 e a PTAX do notebook 09 (`spx_fechamentos.parquet`
+      e `ptax.parquet`, cerca de 2 anos) nas datas que os dois têm;
+    - `vol_atm_no_prazo` tira a vol ATM num prazo fixo (63 DU) das vols por vencimento: o ponto mais perto do
+      dinheiro e a variância total linear em T. Serve à superfície do 07 no histórico (desde 23/11) e ao painel do
+      notebook 08 (desde 03/08), que tem a vol ATM por vencimento;
+    - a taxa é a mesma DI do Ibovespa.
+  - **Fatores de premissa.** `com_premissa` acrescenta à covariância um fator sem série: y = β·x + ε, com β =
+    ρ·σ_y/σ_x. A parte histórica não muda, e a matriz segue positiva definida. Usos:
+    - o spread do emissor (premissa de 1 bp por dia, sem correlação);
+    - a vol do S&P 500 enquanto a série tiver menos de 40 variações (premissa de 0,8 ponto por dia, correlação de
+      −0,7 com o spot).
+  - **Cenários.** `cenarios_fatores` aceita o câmbio (`par`, `cambio`). `var_fatores` e `pnl_historico` chocam o
+    câmbio por `com_cambio` e o spread por `com_spread`. No COE Quanto, o fator câmbio dá zero: o câmbio é fixo no
+    contrato (o risco do câmbio fica na vega do câmbio e na correlação, do B3).
+  - **Cenários históricos longos:** as variações de spot e câmbio dos 2 anos do notebook 09 aplicadas ao COE de
+    hoje.
+  - **Limitações:**
+    - o fechamento do S&P 500 (17h ou 18h de Brasília) e a PTAX (13h) não são simultâneos, então a correlação
+      diária sai menor em módulo que a semanal;
+    - num feriado só nos EUA, a variação entre pregões entra dividida pela raiz dos DU da B3, e o S&P 500 andou um
+      pregão a menos;
+    - choques de vol e de curva por prazo (ou PCA) ficam para a terceira parte.
+  - **Na pasta real (Genie, 02/12):**
+    - **Fontes:**
+      - S&P 500 x PTAX: 496 datas, de 18/11/2024 a 30/11/2026;
+      - painel do notebook 08: 80 pregões (03/08 a 23/11);
+      - histórico do 07: 4 pregões (23/11 a 30/11).
+
+      Em 23/11, que está nas duas fontes, a vol ATM de 63 DU deu 19,84% nas duas: a junção é exata. São 73
+      variações conjuntas, com a vol do histórico (sem premissa).
+    - **Dias de evento:**
+      - 05/10: câmbio −4,7% e DI −33 bp;
+      - 26/10: câmbio +8,8% e DI +89 bp;
+      - 27/10: DI −21 bp;
+      - 05/11: S&P 500 −4,45% e vol +5,4 pontos;
+      - 19/11: S&P 500 −2,0%, vol +2,7, câmbio +1,35% e DI +22 bp. Foi um dia de aversão a risco global, o que
+        explica o DI de 19/11;
+      - 27/11: câmbio −4,2% por dia em 2 DU, a queda do dólar de 26 e 27/11 (o 26/11 foi feriado nos EUA).
+    - **Desvios EWMA:** spot 1,21%, câmbio 1,81%, vol 1,40 ponto, DI 15,1 bp. Correlações: spot x vol −0,95 e
+      câmbio x DI +0,80.
+    - **COE do S&P 500 em reais** (mercado de 30/11, participação 112,2%, cap 20%, 252 DU). VaR de 99% em 1 dia,
+      EWMA:
+      - por fator: spot 12.710, vol 5.087, DI 2.977, spread 178 e câmbio 0 (Quanto);
+      - conjunto: 9.228 (0,92% do nominal), contra 20.952 da soma dos isolados, uma diversificação de −56%;
+      - "tempos normais": 9.242.
+    - **Cenários históricos:**
+      - conjuntos: o pior é 05/11 (−1,07% do nominal); 26/10 custa só 0,46%, porque só o DI pesa;
+      - longos, só spot e câmbio: o pior é 04/04/2025 (S&P 500 −6,2%, −2,67% do nominal), e o melhor, 09/04/2025
+        (+9,1%, +4,14%). São os dias da crise das tarifas de abril de 2025. Os retornos batem com a história, o que
+        valida a série do notebook 09.
+    - **Ibovespa com o spread do emissor:** o spread soma 82 (0,01% do nominal); o conjunto fica em 17.072.
+    - **Vol do Ibovespa em 26/11:** caiu nos três prazos (21 DU 16,50%, 42 DU 13,74%, 63 DU 14,28%) e voltou em
+      27 e 30/11. Foi um movimento da superfície inteira, e não da interpolação a 63 DU.
+  - **Correção (02/12): a vol a strike fixo.** A diversificação de −56% vem da correlação −0,95 entre o spot e a vol
+    ATM, num COE comprado em vega: quando o spot cai, a vol sobe e compensa. Mas a superfície do motor é "sticky
+    strike". A variação da vol ATM inclui o rolamento do skew, ou seja, o ATM andando pelo sorriso junto com o spot
+    (≈ s·Δln S, com s = ∂σ/∂ln K no ATM). Nos strikes do produto, esse rolamento não acontece, e aplicá-lo como
+    deslocamento paralelo superestima a compensação.
+    - `series_diarias` passa a guardar a inclinação s do sorriso no ATM (diferença central de ±2% em ln K, pela
+      regra da vol do COE).
+    - `inclinacao_no_prazo` tira s da superfície do 07 (reta da vol contra k em ±2%, interpolada em T).
+    - Com a coluna `inclinacao`, `variacoes` usa a vol a strike fixo, ΔATM − s·Δln S. No teste, ela bate com a vol
+      de hoje no forward de ontem menos a vol de ontem.
+    - No S&P 500, o painel do 08 só tem a vol ATM. Os pregões sem superfície do 07 usam a mediana de s, uma
+      aproximação de skew constante.
+  - **Na pasta real (Genie, 02/12, commit `c4d3614`, inclinação diária):**
+    - **S&P 500:** s ficou entre −0,62 e −0,71 nos 5 pregões com superfície do 07. O rolamento do skew explicava
+      três quartos da relação entre spot e vol:
+
+      | vol do S&P 500 | desvio | correlação com o spot | beta por 1% do spot |
+      | :--- | ---: | ---: | ---: |
+      | ATM | 0,95 ponto | −0,87 | −0,89 ponto |
+      | strike fixo | 0,52 ponto | −0,39 | −0,22 ponto |
+
+      No COE (mercado de 01/12, participação 114,32%, 252 DU), com EWMA:
+      - VaR conjunto de 11.874 (1,19% do nominal), contra 9.203 (0,92%) com a vol ATM;
+      - diversificação de −36%, contra −57%;
+      - vol sozinha: 2.398, contra 5.516;
+      - "tempos normais": 11.418 (1,14%);
+      - pior cenário histórico: 05/11 (−1,54%).
+    - **Ibovespa:** a inclinação diária ficou entre −1,52 e +0,87, com mediana −0,13. É ruído da superfície rala a
+      63 DU. Com ela:
+      - em 26/11 (+5,9%), s = −1,52 deu um rolamento de 9 pontos, e a vol a strike fixo subiu 3,2 pontos num dia de
+        alta forte;
+      - a correlação spot x vol ficou +0,51;
+      - o VaR conjunto foi a 20.277 (2,03% do nominal), acima da soma dos isolados.
+  - **Decisão de 02/12: a inclinação é a mediana da série** (skew constante; `variacoes(..., inclinacao="mediana")`,
+    o padrão). A diária fica como opção (`"diaria"`), e a ATM, com `None`. No S&P 500, as duas quase coincidem; no
+    Ibovespa, a mediana tira o ruído e o efeito de amplificação nos dias de choque.
+  - **Com a mediana, na pasta real (Genie, 02/12, commit `dc2d3f6`).** VaR de 99% em 1 dia, EWMA:
+
+    | COE | vol ATM | vol a strike fixo (mediana) | "tempos normais" (mediana) | pior cenário histórico |
+    | :--- | ---: | ---: | ---: | :--- |
+    | Ibovespa (64,66%, 108 DU; s = −0,13) | 17.072 (1,71%) | 17.718 (1,77%) | 12.269 (1,23%) | 26/10: −4,18% |
+    | S&P 500 (114,32%, 252 DU; s = −0,67) | 9.203 (0,92%) | 11.883 (1,19%) | 11.421 (1,14%) | 05/11: −1,54% |
+
+    - Ibovespa: a vol a strike fixo variou −2,1 pontos em 05/10, −7,5 em 26/10 e −5,1 em 26/11. Pela ATM, tinham
+      sido −3,1, −5,7 e −5,8.
+    - O VaR conjunto volta a ficar abaixo da soma dos isolados (diversificação de −7%).
+    - **O B2 fica assim:** os fatores paralelos (spot, vol a strike fixo a 63 DU, DI a 126 DU, câmbio e spread),
+      EWMA e "tempos normais", e os cenários históricos.
+    - Ficam para depois:
+      - os choques de vol e de curva por prazo (ou PCA);
+      - a taxa no prazo de cada produto.
 
 **B3. Gregas do COE**
 - Delta, gamma, vega por prazo, theta, DV01 por vértice, sensibilidade ao spread do emissor (CS01) e delta de
@@ -790,6 +964,412 @@ $$
 - O resíduo $\varepsilon$ é um controle de qualidade. Um resíduo grande indica uma grega errada ou um fator de
   mercado fora do modelo.
 - **Teste:** em movimentos pequenos, o resíduo tende a zero.
+- **Implementado em 02/12/2026** (`risco/explicacao.py`; `test_risco_explicacao.py`, 6 testes):
+  - **P&L real.** `explicar_pnl` reprecifica o produto de ontem nos dois mercados: V(hoje, com os DU andados) −
+    V(ontem).
+  - **Fatores medidos entre os dois dias**, no prazo que falta ao produto (o rolamento ao longo do prazo fica no
+    theta):
+    - ΔS;
+    - Δσ, a vol a strike fixo no forward de ontem;
+    - Δr, a taxa no prazo do produto, na convenção do `deslocar` da curva;
+    - Δs, o spread; ΔX, o câmbio.
+  - **Três explicações, três resíduos:**
+    - **Taylor**, pelas gregas de ontem. O `residuo_taylor` é o erro das gregas mais os termos cruzados;
+    - **por fator**, cada fator sozinho por reprecificação. O `residuo_por_fator` são os termos cruzados mais a
+      forma;
+    - **fatores juntos.** O `residuo_forma` é a mudança de forma da superfície e da curva que os fatores paralelos
+      não veem.
+  - **Na série.** `explicar_serie` aplica isso a pregões seguidos, com um produto emitido em cada "ontem", e
+    `resumo_explicacao` mede cada resíduo: média, fração do P&L, variância explicada e o maior.
+  - **Testes:**
+    - num mercado plano, os fatores juntos refazem o mercado de hoje (`residuo_forma` = 0);
+    - com metade do movimento, os resíduos caem para menos de 35%;
+    - no COE Quanto, o câmbio não explica nada;
+    - nos 4 pregões sintéticos, os resíduos ficam de 1% a 3% do P&L.
+  - `fatores.estados_diarios` monta o mercado de cada pregão. O `series_diarias` passou a usá-lo.
+- **Rodada no histórico real em 02/12/2026** (Genie; Pull de `dc2d3f6` para `0a0a71b`; 33 s). O COE de
+  participação emitido a cada dia no spot do dia (108 DU, 64,66%, cap 20%, R$ 1 milhão), em 77 pregões (03/08 a
+  01/12; 4 descartados), dá 76 pares, sem erro. Dias de evento: 05/10, 26/10, 27/10, 19/11 e 26/11.
+
+  | Resíduo | Todos: média (R$) | Todos: fração do P&L | Todos: explicado | Sem eventos (71): média (R$) | Sem eventos: fração | Sem eventos: explicado |
+  | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Taylor | 2.350 | 49,8% | 84,4% | 2.139 | 59,6% | 60,6% |
+  | Por fator | 2.395 | 50,7% | 83,0% | 2.118 | 59,0% | 61,2% |
+  | Forma | 2.337 | 49,5% | 83,0% | 2.093 | 58,3% | 61,9% |
+
+  - **Termos médios sem os dias de evento (R$):** P&L 3.589; delta 2.631; vega 501; theta 371; taxa 68; gamma 18;
+    spread 0 (constante).
+  - **O critério do M5 não passou.** Eu esperava resíduos abaixo de 5% do P&L e mais de 99% da variância explicada.
+  - **Leitura:**
+    - Os três resíduos são quase iguais, então o problema não está nas gregas nem nos termos cruzados. É um
+      componente do mercado que os fatores juntos não reproduzem.
+    - Os maiores resíduos vêm em pares de sinal trocado, em dias seguidos:
+      - 26/11 +13,2 mil e 27/11 −11,4 mil;
+      - 30/11 +6,4 mil e 01/12 −6,2 mil;
+      - 15/10 +4,7 mil e 16/10 −4,8 mil.
+
+      É a assinatura de um ruído de nível no mercado de um dia, que volta no dia seguinte.
+    - 27/11 é o caso mais limpo. O spot andou −0,13%, a vol −0,89 ponto e a taxa −11,6 bp; as gregas explicam
+      −308, e o P&L foi −11.781.
+  - **Suspeitos:**
+    - **Principal:** o dividend yield q. O 01 o tira do IND futuro contra o spot (q = r − ln(F/S)/T), e nem o B2
+      nem o B4 o têm como fator.
+      - Neste COE, 1 ponto de q ao ano move o valor em ~1,4 mil (delta × S × T).
+      - O resíduo de 27/11 pede ~8 pontos de q.
+    - **Secundário:** a vol no strike do cap (120%), que o deslocamento paralelo não vê.
+  - **Teste do diagnóstico.** Nos dados sintéticos com ruído de 1% ao ano no q, o diagnóstico reproduz a assinatura:
+    - os três resíduos iguais;
+    - autocorrelação de −0,5;
+    - o q explica 99,8% do `residuo_forma`.
+  - **Próximo passo:** um diagnóstico só de leitura, sem Pull. Ele troca cada componente do mercado inteiro (q,
+    superfície, curva) e mede quanto do `residuo_forma` cada um explica.
+- **Diagnóstico em 02/12/2026** (Genie, sem Pull, 34 s). Cada componente do mercado foi trocado inteiro, de ontem
+  para hoje, a partir do estado do theta. A troca de tudo junto refaz o P&L (maior |fecho| = 0,000000 R$).
+
+  | Componente | Todos: média (R$) | Todos: explica | Sem eventos: média (R$) | Sem eventos: explica |
+  | :--- | ---: | ---: | ---: | ---: |
+  | q (dividendos) | 349 | 11% | 291 | 6% |
+  | Forma da superfície | 2.262 | 94% | 2.031 | 98% |
+  | Forma da curva | 0 | 0% | 0 | 0% |
+  | Os três | 2.333 | 96% | 2.086 | 99,8% |
+
+  - **Errei o suspeito.** O q no prazo de 108 DU varia pouco: mediana de 0,64%, desvio robusto diário de 29 bp; ele
+    responde por ~10% do resíduo. O q de prazos de poucos dias pula muito (−6,7% a 3 DU em 26/11), mas isso não
+    chega aos 108 DU.
+  - **A causa é a forma da superfície, nos strikes do produto.**
+    - A vol no cap (120% do spot, 108 DU) volta no dia seguinte: autocorrelação de −0,52.
+    - Assinatura: num dia de alta forte, a vol sobe no strike do COE (lado das puts) e cai no cap (lado das calls);
+      num dia de queda, o contrário.
+
+      | Dia | Spot | Vol no strike | Vol no cap |
+      | :--- | ---: | ---: | ---: |
+      | 26/11 | +6,07% | +3,65 | −4,05 |
+      | 27/11 (dia seguinte) | −0,13% | −4,33 | +3,95 |
+      | 26/10 | −13,88% | −5,50 | +2,43 |
+      | 05/10 | +7,70% | | −7,64 |
+      | 20/10 | +1,57% | | −3,75 |
+  - **Hipótese: preços fora de sincronia.**
+    - O 01 usa o mid do fechamento quando o bid e o ask são válidos; senão, o último negócio. Só entram opções com
+      pelo menos um negócio no dia.
+    - Num dia de movimento forte, um último negócio feito antes do movimento dá, contra o spot do fechamento, vol
+      baixa nas calls e alta nas puts, se o dia foi de alta (o contrário, se foi de queda).
+  - **Leitura:**
+    - A explicação do B4 está certa.
+    - O P&L "real" carrega o ruído da marcação da superfície do IBOV nos strikes do produto.
+    - A correção é na regra de entrada da superfície. Ela muda o preço do COE, então antes vem um teste.
+- **Teste das regras de entrada da superfície** (prompt `PROMPT_GENIE_B4_superficie_2026-12-02.md`, só leitura).
+  - **Como funciona:** o mercado de cada pregão é remontado do RESULTS com cinco regras: a atual, só mid,
+    negócios ≥ 5, ajuste quadrático por vencimento e só mid com o ajuste.
+  - **O que compara:**
+    - os resíduos do B4;
+    - a correlação de Spearman e a distância KS entre o P&L dos fatores e o P&L real (as métricas do teste de
+      atribuição de P&L do FRTB);
+    - o valor do COE na emissão contra a regra atual;
+    - os pontos que fazem a vol do cap nos dias de choque.
+- **Resultado do teste das regras em 02/12/2026** (Genie, sem Pull, 54 s, 77 pregões).
+  - **Quase não há mid.** 7.816 dos 7.890 pontos são "last" (99%) e só 74 são mid. A mediana é de 2 negócios por
+    ponto, e um quarto dos pontos tem 1 negócio só.
+
+    | Regra | Pregões | Fração do P&L (todos) | Spearman | KS | Fração (sem eventos) | COE: diferença média (R$) |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Atual | 77 | 49,5% | 0,850 | 0,079 | 58,3% | 0 |
+    | Só mid | 4 | — | — | — | — | — |
+    | Negócios ≥ 5 | 76 | 68,3% | 0,675 | 0,147 | 73,1% | +625 |
+    | Quadrática por vencimento | 77 | 49,2% | 0,831 | 0,092 | 56,5% | −169 |
+
+  - **Leitura:**
+    - A regra "só mid" não existe na prática, porque o boletim da B3 quase nunca traz o bid e o ask de fechamento
+      das opções do IBOV. Os pontos dos dias de choque são todos "last", quase todos com 1 ou 2 negócios. A hipótese
+      dos preços fora de sincronia continua a melhor, mas não se corrige trocando a origem do preço.
+    - Cortar por negócios piora: sobram menos pontos, e o cap sai de mais longe.
+    - O ajuste quadrático por vencimento não muda nada. O vencimento que faz o prazo de 107 DU tem de 3 a 6 pontos,
+      e a parábola passa por eles.
+  - **A causa de fundo é a superfície rala no prazo do COE.**
+    - Em 61 dos 77 pregões, o cap (120%) fica além do último strike com dados. A vol do cap é, então, a do último
+      ponto de call, estendida plana.
+    - O prazo de 107 DU sai de um vencimento só, estendido no prazo. Foi o de 75 DU em 23/10, o de 35 DU em 26/10
+      (os mais longos ficaram com menos de 3 pontos) e os de 91 a 93 DU no fim de novembro.
+    - Esse vencimento tem de 3 a 6 pontos fora do dinheiro, quase todos com 1 negócio. É o que faz o cap pular 4
+      pontos e voltar no dia seguinte:
+      - em 26/11, as calls de 92 DU tinham vol de 14% a 17,5% e as puts, de 24% a 25%;
+      - em 27/11, as calls de 91 DU tinham 21% e 27%.
+  - **Pelo teste de atribuição de P&L do FRTB, a regra atual já fica na zona verde.** Spearman 0,850 e KS 0,079;
+    sem os eventos, 0,837 e 0,085. São 76 pares, contra os 250 do FRTB, e a distância KS tem erro grande com essa
+    amostra.
+- **Teste do ajuste conjunto da superfície** (prompt `PROMPT_GENIE_B4_ajuste_2026-12-02.md`, só leitura).
+  - **A ideia:** usar, no prazo do COE, a informação de todos os vencimentos do dia, e não só os 3 a 6 pontos de um.
+    - Em cada pregão: vol = a(vencimento) + b·x + c·x², com x = k/√T e b, c comuns aos vencimentos de pelo menos
+      10 DU. Os pesos são √negócios, e uma segunda passada tira os pontos a mais de 3 desvios robustos.
+    - A superfície passa a ser a grade de k do ajuste, dentro da faixa de x com dados no dia.
+  - **As regras:**
+    - a atual;
+    - a conjunta do dia, com nível nos vencimentos de pelo menos 3 pontos;
+    - a conjunta do dia, com nível nos vencimentos de pelo menos 1 ponto;
+    - a forma (b, c) pela mediana de 20 pregões (só o passado), nas duas versões acima;
+    - a forma de 20 pregões com o nível numa reta em √T, ajustada com todos os vencimentos.
+  - **Cuidado na leitura.** Com a forma estável, o ruído deixa a forma e vai para o nível, que o fator de vol
+    paralelo explica. O resíduo do B4 cai, mas o ruído pode continuar no P&L. Por isso o teste mostra também o
+    desvio e a autocorrelação da vol ATM, no strike e no cap, a 107 DU. Uma regra boa tira o ruído do nível
+    também, ou seja, deixa a autocorrelação perto de zero, e não só o resíduo.
+  - **Teste nos dados sintéticos** (pontos ralos, 99% "last", viés fora de sincronia de 1,5 × retorno do dia):
+
+    | Regra | Fração do P&L | Spearman | KS | Desvio da vol ATM (pontos) | Autocorrelação |
+    | :--- | ---: | ---: | ---: | ---: | ---: |
+    | Atual | 63% | 0,742 | 0,148 | 1,76 | −0,45 |
+    | Conjunta, ≥ 3 pontos | 26% | 0,952 | 0,093 | 1,69 | −0,38 |
+    | Forma de 20, ≥ 3 pontos | 10% | 0,979 | 0,056 | 1,86 | −0,39 |
+    | Forma de 20, nível em √T | 2,5% | 0,999 | 0,037 | 1,63 | −0,32 |
+
+    A vol verdadeira desses dados anda 0,3 ponto por dia, e nenhuma regra tira o ruído do nível. Esse é o limite
+    da informação de um dia.
+- **Resultado do ajuste conjunto em 02/12/2026** (Genie, sem Pull, 56 s, 77 pregões, nenhuma falha).
+  - **O ajuste livre do dia:** mediana de 78 pontos em 6 vencimentos (contra 3 a 6 pontos no vencimento do COE),
+    2 pontos fora e erro de 0,82 ponto de vol. A forma do dia varia muito: o b muda 0,061 por dia, e o c, 0,19.
+
+    | Regra | Resíduo / P&L | Sem eventos | Spearman | KS | Δvol ATM: desvio, autocorrelação | Δvol cap: desvio, autocorrelação | COE: diferença média (R$) | Desvio da variação diária do COE (R$) |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Atual | 49,5% | 58,3% | 0,850 | 0,079 | 2,10; −0,48 | 2,25; −0,52 | 0 | 2.786 |
+    | Conjunta, ≥ 3 pontos | 36,4% | 41,5% | 0,888 | 0,092 | 1,64; −0,29 | 1,81; −0,44 | −335 | 2.595 |
+    | Conjunta, ≥ 1 ponto | 34,6% | 39,5% | 0,911 | 0,092 | 1,60; −0,26 | 1,75; −0,46 | −570 | 2.394 |
+    | Forma de 20, ≥ 3 pontos | 12,3% | 15,4% | 0,990 | 0,066 | 1,76; −0,28 | 1,77; −0,33 | −1.178 | 844 |
+    | **Forma de 20, ≥ 1 ponto** | **12,2%** | **14,4%** | **0,988** | **0,053** | **1,40; −0,21** | **1,35; −0,23** | **−1.346** | **800** |
+    | Forma de 20, nível em √T | 10,4% | 14,2% | 0,991 | 0,053 | 4,17; −0,38 | 4,17; −0,37 | −1.768 | 3.174 |
+
+  - **A melhor é "forma de 20 pregões, nível com ≥ 1 ponto".**
+    - Ela corta o resíduo de 49,5% para 12,2% do P&L e passa a zona verde do FRTB com folga.
+    - Diferente dos dados sintéticos, ela também corta o ruído do nível: o desvio da Δvol no cap cai de 2,25
+      para 1,35 ponto, e a autocorrelação, de −0,52 para −0,23. Não é só o ruído trocando de fator.
+    - O preço do COE fica mais estável: o desvio da variação diária cai de 2.786 para 800 R$ por milhão. O valor
+      médio cai 1.346 R$ por milhão (0,13% do nominal), com diferença máxima de 5.945.
+    - Com os vencimentos de 1 ou 2 pontos, o prazo de 107 DU fica entre dois vencimentos em 42 dos 76 pares,
+      contra 10 na regra atual.
+  - **O nível numa reta em √T não serve.** Nos pregões da eleição, a estrutura a termo não é uma reta: a vol a
+    107 DU pulou +12, −19 e +11 pontos em 05/10, 26/10 e 27/10.
+  - **A forma do dia, sem a mediana, varia demais.** O resíduo só cai para ~35%.
+  - **O que sobra** está nos dias de movimento forte: 26/11 (+3,2 mil), 27/11 (−1,2 mil) e 26/10 (−1,3 mil). Com
+    a forma fixa em x = k/√T, o sorriso anda com o forward (sticky moneyness), e o deslocamento paralelo da vol, medido
+    num strike fixo, não vê essa parte.
+  - **Um risco da regra:** o nível de um vencimento com 1 ponto absorve o ponto inteiro, até um ponto absurdo, como
+    o de 51 DU a 49,4% em 26/10, entre 24,7% e 23,3% nos vizinhos. Por isso a implementação ganhou uma regra de
+    calendário: sai o vencimento cuja variância total ATM cai mais de 10% para o vencimento seguinte, começando
+    pelo de menos pontos.
+- **Implementado** (opção, sem mudar a produção):
+  - **`produtos/sorriso.py`:**
+    - `ajustar_sorriso` faz o ajuste do dia, ou só os níveis, com a forma dada;
+    - `forma_mediana` dá a mediana da forma;
+    - `superficie_ajustada` monta a grade de k (−0,30 a +0,30, de 0,02 em 0,02), dentro da faixa de x com dados,
+      com a regra do calendário. Os vencimentos com menos de 10 DU ficam com os pontos do dia.
+  - **`estado_ibov(..., forma_sorriso=None)`:** com a forma, monta a superfície ajustada e registra o ajuste nos
+    avisos. Sem ela, nada muda.
+  - **`risco.formas_diarias(h, janela=20)`:** a forma do dia e a mediana dos 20 pregões, sem olhar o futuro.
+  - **`estados_diarios(h, superficie="ajustada")`:** os estados do histórico com a superfície ajustada, para o B4 e
+    o VaR.
+  - **A implementação é a mesma regra do teste:** nos dados sintéticos, o P&L par a par é igual ao do script do
+    teste (diferença 0,000000). A única diferença é a regra do calendário, que não disparou ali.
+  - **9 testes novos:**
+    - o ajuste recupera o modelo exato, tira o ponto fora, respeita a forma dada e monta a grade;
+    - a regra do calendário tira o vencimento de 1 ponto;
+    - o estado do IBOV usa a grade;
+    - a mediana não olha o futuro.
+  - **Falta decidir:**
+    - se a superfície ajustada vira a do preço do COE em produção (o notebook 12 e o app passariam a ler os
+      últimos 20 pregões);
+    - se o critério do M5 passa a ser a zona verde do FRTB.
+- **Conferência da implementação em 02/12/2026** (Genie; Pull de `0a0a71b` para `08a2eae`; 36 s).
+  - **Pregões:** 81 no histórico, dos quais 4 ficam sem mercado e sem forma (21 a 24/09, curva com menos de 2
+    vértices). Sobram 77 pregões e 76 pares nas duas superfícies, sem erro.
+  - **A regra do calendário disparou em 8 pregões:**
+    - em vencimentos curtos (22, 15 e 14 DU, em agosto);
+    - em 03/09 (70 DU), 02/10 (50 DU) e 05/10 (49 DU);
+    - em 23/10 (95 DU, com 1 ponto) e 26/10 (51 DU, com 1 ponto a 49%), os casos previstos.
+
+    | Superfície | Resíduo / P&L | Sem eventos | Explicado | Spearman | KS | Δvol ATM: desvio, autocorrelação | Δvol cap: desvio, autocorrelação | COE: desvio da variação diária (R$) |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Do dia (a atual) | 49,5% | 58,3% | 83,0% | 0,850 | 0,079 | 2,10; −0,48 | 2,25; −0,52 | 2.786 |
+    | Ajustada (`08a2eae`) | 12,3% | 14,5% | 99,1% | 0,988 | 0,053 | 1,52; −0,13 | 1,45; −0,15 | 936 |
+
+  - **A implementação reproduz o teste.** O resíduo, o Spearman e o KS são os da regra vencedora (12,2%, 0,988 e
+    0,053). A regra do calendário deixou o ruído quase sem volta no dia seguinte: a autocorrelação no cap foi de
+    −0,23 para −0,15, com desvio de 1,35 para 1,45 ponto.
+  - **Valor do COE na emissão:** 1.320 R$ por milhão abaixo do da superfície do dia, na média. A diferença vai de
+    −5.945 (24/08) a +5.850 (27/11).
+  - **O que sobra** são os dias de movimento forte:
+
+    | Dia | Resíduo (R$) | Spot |
+    | :--- | ---: | ---: |
+    | 26/11 | +3.172 | +6,07% |
+    | 27/10 | +1.663 | |
+    | 26/10 | −1.472 | −13,88% |
+    | 27/11 | −1.240 | |
+    | 01/12 | −1.183 | −2,08% |
+
+    É a parte do sorriso que anda com o forward e que o fator de vol, medido num strike fixo, não vê.
+  - **Pelo critério do FRTB, o M5 passa com folga:** Spearman 0,988 e KS 0,053, contra os limites de 0,80 e 0,09.
+    O critério original ("resíduo pequeno", que eu esperava abaixo de 5%) não passa: o resíduo é de 12%, com 99%
+    da variância explicada.
+- **Decisões de 02/12/2026:**
+  - **O preço do COE do IBOV passa a usar a superfície ajustada**, no notebook 12 e no app. A superfície do dia fica
+    ao lado, para comparar.
+  - **O critério do M5 passa a ser a zona verde do teste de atribuição de P&L do FRTB** (Spearman ≥ 0,80 e
+    KS ≤ 0,09 no histórico disponível). O M5 passou: 0,988 e 0,053.
+  - **O merge do B2, do B4 e da superfície ajustada no `main`** sai depois da integração no preço.
+- **Integração no preço** (branch, ainda fora da produção):
+  - **`produtos.rodadas_aprovadas(pasta, ate=...)`:** as rodadas aprovadas, uma por data de mercado, da mais
+    recente para a mais antiga.
+    - Ela lê cada RESULTS só quando chega nele.
+    - Uma rodada que não confere (SHA-256, schema, data) fica de fora, com o motivo, sem parar tudo.
+  - **`produtos.forma_recente(pasta, ate=data)`:** a forma mediana dos últimos 20 pregões, lendo só as rodadas da
+    janela.
+    - É a mesma conta de `risco.formas_diarias`: o teste confere as duas, pregão a pregão.
+    - O notebook 12 e o app usam esta, porque o app não tem o pacote `risco`.
+  - **`coe.decompor_em(est, estado)`:** a decomposição do termsheet final noutro mercado, com os mesmos custos. É
+    a comparação com a superfície do dia.
+  - **Notebook 12:**
+    - widget `superficie`: `ajustada`, o padrão, ou `dia`;
+    - a conferência com o 01 continua sobre a superfície do dia;
+    - a seção 3 mostra a decomposição nas duas superfícies;
+    - o JSON vai para o schema 6, com `superficie`, a forma, as datas e `comparacao_superficie_do_dia`;
+    - o relatório em texto diz qual superfície entrou.
+  - **App:**
+    - `carregar_ibov` monta o mercado com a superfície ajustada e guarda o do dia;
+    - a proveniência mostra a forma e a janela;
+    - uma linha mostra a margem do mesmo termsheet com a superfície do dia;
+    - o prazo padrão continua o da superfície do dia (na ajustada, um vencimento de 1 ponto já vira uma grade);
+    - sem ajuste possível, o preço usa a superfície do dia, com aviso.
+  - **Testes:** 616, com 4 novos e os do app (AppTest) atualizados.
+- **Conferência da integração em 03/12/2026** (Genie, Pull de `08a2eae` para `c38cac6`, 89 s):
+  - **Pelo SDK, como o app:** 11,3 s e 48 downloads para a rodada e os 20 pregões, com a mesma forma da pasta local.
+  - **COE de referência em 01/12** (proteção 100%, cap 20%, margem de 1,5% a.a., custos padrão):
+
+    | Prazo | Participação: ajustada | Participação: do dia | Margem do mesmo termsheet na do dia (alvo) | Vol strike; cap: ajustada | Vol strike; cap: do dia |
+    | :--- | ---: | ---: | ---: | ---: | ---: |
+    | 108 DU (padrão do app) | 59,66% | 64,66% | 0,97% (0,64%) | 21,38; 20,36 | 20,38; 22,04 |
+    | 252 DU | 98,40% | 112,53% | 2,66% (1,50%) | 23,59; 21,67 | 20,38; 22,04 |
+
+    - Em 108 DU, a superfície do dia punha a vol do cap acima da do strike. Os dois ficam fora dos strikes com
+      dados (vol plana) e o vencimento tem arbitragem de borboleta. A ajustada tem o skew negativo da forma
+      (b = −0,061). A call spread fica mais cara e a participação cai 5 pontos.
+  - **A forma do preço não bateu com a do risco** em 8 dos 10 últimos pregões (até 0,0054 no b e 0,0032 no c).
+    - **Causa provável:** `forma_recente` pegava as 20 execuções mais novas, na ordem dos arquivos, e
+      `formas_diarias` pega as 20 datas de mercado mais recentes. Uma data antiga refeita depois entra na janela do
+      preço no lugar de uma recente. Em 01/12, a janela do preço ia de 28/10 a 01/12, intervalo com 23 pregões,
+      mas tinha só 20.
+    - **Correção (`beff784`):**
+      - a janela passa a ser a das datas de mercado;
+      - a leitura segue a ordem dos arquivos e para quando o carimbo de execução fica antes da data mais antiga da
+        janela, porque uma rodada não roda antes da data de mercado dela;
+      - um teste novo refaz uma data antiga depois das outras, e o código antigo falha nele.
+  - **O prazo além do último vencimento.** Em 01/12, o último vencimento da ajustada é o de 132 DU, com 1 ponto. A do
+    dia tira esse vencimento, porque tem menos de 3 pontos.
+    - O COE de 252 DU sai desse nível: vol ATM de 23,6%, contra 21,4% em 108 DU.
+    - O teste do B4 mediu o COE de 108 DU, não o prazo depois do último vencimento.
+    - A conferência seguinte mede a vol e o valor do COE em 252 DU com três regras de nível:
+      - ≥ 1 ponto, a regra atual;
+      - ≥ 3 pontos;
+      - híbrida: ≥ 1 ponto até o último vencimento de ≥ 3 pontos, nada depois dele.
+- **Conferência da janela em 03/12/2026** (Genie, Pull de `c38cac6` para `c6c5894`, 150 s, rodada de 02/12):
+  - **A causa se confirmou.** A janela antiga, das 20 execuções mais novas, trocava 03/11 e 04/11 por 28/10 e 30/10,
+    refeitas em 12/11/2026 às 15h10 e às 14h55.
+    - Das rodadas escolhidas, 51 rodaram mais de 3 dias depois da data de mercado:
+      - os backfills de 17/10, 19/10 e 28/10, com datas de agosto a meados de outubro;
+      - as datas 28/10, 30/10 e 06/11, refeitas em 12/11;
+      - 19/11, rodada em 23/11, depois do feriado e do fim de semana.
+  - **Preço e risco batem:** a diferença na forma (b e c) é zero nos 10 últimos pregões.
+    - Pasta local: 8,3 s e 51 leituras.
+    - SDK: 13,3 s e 53 downloads, com a mesma rodada e a mesma forma.
+  - **COE de referência em 02/12**, ainda com o nível de 1 ponto. O padrão do app foi para 88 DU, o vencimento mais
+    longo da superfície do dia com 3 pontos.
+
+    | Prazo | Participação: ajustada | Participação: do dia | Vol strike; cap: ajustada | Vol strike; cap: do dia |
+    | :--- | ---: | ---: | ---: | ---: |
+    | 88 DU (padrão do app) | 52,63% | 53,17% | 21,59; 20,74 | 21,19; 20,57 |
+    | 108 DU | 59,41% | 58,85% | 20,60; 19,60 | 21,59; 20,57 |
+    | 252 DU | 95,67% | 98,23% | 21,72; 19,62 | 22,67; 21,05 |
+
+  - **O prazo longo, nos 78 pregões até 02/12.** A coluna de 3 pontos vale também para a regra híbrida, que deu os
+    mesmos números em todos os pregões: nenhum vencimento com menos de 3 pontos ficou antes do último com 3.
+
+    | Medida | Superfície do dia | Nível com ≥ 1 ponto | Nível com ≥ 3 pontos |
+    | :--- | ---: | ---: | ---: |
+    | Vol ATM em 252 DU: média | 24,12% | 23,31% | 24,05% |
+    | Vol ATM em 252 DU: desvio da variação diária | 1,73 ponto | 1,87 ponto | 1,60 ponto |
+    | Vol do cap em 252 DU: desvio da variação diária | 2,16 pontos | 1,80 ponto | 1,51 ponto |
+    | COE de 252 DU: desvio da variação diária | 9.301 R$ por milhão | 2.130 R$ por milhão | 1.529 R$ por milhão |
+    | B4 em 108 DU: resíduo; Spearman; KS | — | 12,2%; 0,988; 0,052 | 12,3%; 0,990; 0,065 |
+    | COE de 108 DU: desvio da variação diária | — | 935 R$ por milhão | 847 R$ por milhão |
+
+    - Em 55 dos 78 pregões, o último vencimento do ajuste tinha menos de 3 pontos.
+    - O último vencimento ficou em 109 DU na mediana com a regra de 1 ponto, e em 90 DU com a de 3 pontos.
+  - **Decisão do usuário (04/12/2026): o nível exige pelo menos 3 pontos** (`MIN_PONTOS_NIVEL = 3`).
+    - É a mesma exigência da superfície do dia.
+    - Depois do último vencimento com 3 pontos, a vol fica plana em T.
+    - O B4 continua na zona verde do FRTB: KS de 0,065, com limite de 0,09.
+  - **`ultima_rodada_aprovada` passa a escolher pela data de mercado.** Antes valia a execução mais nova.
+    - **O risco:** com a regra antiga, das 15h10 de 12/11 até a rodada da manhã seguinte, o app e o notebook 12
+      teriam usado o mercado de 28/10. Nos backfills de outubro, teriam usado datas de agosto e setembro. O app e o
+      notebook 12 ainda não existiam nessas datas.
+    - **A regra nova:**
+      - vale a data de mercado mais recente entre as validações aprovadas e, nessa data, a execução mais nova;
+      - a leitura para quando o carimbo chega na data escolhida;
+      - `ignoradas` lista só as reprovadas que passariam na frente.
+    - **Teste novo:** refaz uma data antiga depois da rodada do dia. O código antigo falha nele.
+  - 618 testes passaram.
+- **Conferência em 04/12/2026** (Genie, Pull de `c6c5894` para `15b59b4`, 55 s, rodada de 03/12):
+  - **A rodada pela data de mercado.** A função nova escolhe a mesma rodada que o replay das 106 validações do IBOV,
+    todas aprovadas.
+    - Nenhuma execução rodou antes da própria data de mercado, nem no IBOV (106) nem no S&P 500 (8). É isso que
+      deixa a leitura parar cedo.
+    - Hoje as duas regras dão a mesma rodada: 03/12 no IBOV e 02/12 no S&P 500.
+    - Em 6 períodos, 139,6 horas no total, a regra antiga teria usado uma data mais velha que a mais recente
+      aprovada. No S&P 500, em nenhum.
+
+      | De | Até | Horas | A regra antiga usaria | A nova usa |
+      | :--- | :--- | ---: | :--- | :--- |
+      | 17/10 13h11 | 17/10 14h15 | 1,1 | 03/08 a 10/09 | 14/10 |
+      | 17/10 14h21 | 17/10 14h22 | 0,0 | 01/10 a 05/10 | 15/10 |
+      | 17/10 18h46 | 20/10 08h02 | 61,3 | 07/08 a 29/09 | 16/10 |
+      | 28/10 12h42 | 30/10 08h02 | 43,3 | 29/09 a 16/10 | 27/10 |
+      | 12/11 14h55 | 13/11 08h02 | 17,1 | 28/10 a 06/11 | 11/11 |
+      | 26/11 15h13 | 27/11 08h02 | 16,8 | 24/11 | 25/11 |
+
+    - O período de 12/11 começa às 14h55, com a refeita de 30/10, e não às 15h10.
+    - O de 26/11 é novo: 24/11 foi refeita às 15h13.
+    - Todos caem antes de 01/12, quando a página de COE entrou em produção.
+  - **SDK, como o app:** a rodada em 0,9 s e 2 downloads; com a forma, 13,9 s e 56 downloads. O app guarda o mercado
+    por 10 minutos.
+  - **A superfície ajustada na rodada de 03/12.** A forma é b = −0,0613 e c = +0,1989, a mediana de 04/11 a 03/12.
+    - São 20 datas em 21 pregões: falta 09/11, a lacuna que o histórico já tinha.
+    - O ajuste usou 74 pontos, nenhum fora.
+    - Os 5 vencimentos têm pelo menos 3 pontos e entram com nível nas duas superfícies:
+
+      | Vencimento | Pontos no ajuste | Nível |
+      | ---: | ---: | ---: |
+      | 25 DU | 24 | 20,86% |
+      | 48 DU | 20 | 21,12% |
+      | 68 DU | 17 | 21,21% |
+      | 87 DU | 9 | 20,78% |
+      | 106 DU | 4 | 20,66% |
+
+    - O padrão do app foi para 106 DU. Em 02/12 era 88 DU.
+  - **COE de referência em 03/12:** proteção de 100%, cap de 20%, participação resolvida para a margem de 1,5% a.a.,
+    custos padrão e spread de 100 bp. A última coluna de margem é a da participação da ajustada, medida na superfície
+    do dia.
+
+    | Prazo | Participação: ajustada | Participação: do dia | Margem alvo | Margem na superfície do dia | Vol strike; cap: ajustada | Vol strike; cap: do dia |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | 106 DU (padrão do app) | 58,88% | 60,59% | 0,63% | 0,75% | 21,27; 20,22 | 21,11; 21,13 |
+    | 108 DU | 59,53% | 61,29% | 0,64% | 0,76% | 21,27; 20,22 | 21,11; 21,13 |
+    | 252 DU | 97,28% | 103,52% | 1,50% | 2,06% | 22,40; 20,25 | 21,68; 21,13 |
+
+    - A superfície do dia saiu quase plana entre o strike e o cap. A ajustada tem o skew da forma: o cap vendido vale
+      menos, o call spread custa mais e a participação cai.
+  - **O código com 3 pontos repete a emulação de 03/12.** Nos 78 pregões até 02/12, a diferença é zero nas 12
+    medidas.
+    - Vol ATM em 252 DU: média de 24,05% e desvio da variação diária de 1,60 ponto.
+    - COE de 252 DU: desvio da variação diária de 1.529 R$ por milhão.
+    - B4 em 108 DU: resíduo de 12,3%, Spearman de 0,990 e KS de 0,065, na zona verde do FRTB.
+  - **O M5 fecha.** O merge do B2, do B4 e da superfície ajustada no `main` sai em 04/12/2026. O deploy espera o OK do
+    usuário.
 
 ### Fase C: estruturas de COE no motor
 
@@ -953,8 +1533,8 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
-| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (passou em 01/12, na pasta real; falta o merge) |
-| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | resíduo pequeno no histórico disponível |
+| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (no `main` e em produção em 01/12) |
+| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | zona verde do teste de atribuição de P&L do FRTB no histórico disponível (decidido em 02/12; passou: Spearman 0,990, KS 0,065, com o nível de 3 pontos; no `main` em 04/12) |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
 | M7 | Hedge e simulação do hedge (D) | M2 e M4 | testes de replicação verdes |
 | M8 | Livro e risco diário (E) | M5 e M7 | livro de teste marcado em rodadas seguidas |

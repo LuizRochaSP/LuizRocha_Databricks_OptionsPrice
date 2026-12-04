@@ -3,8 +3,11 @@
 O mercado é o da última rodada aprovada, com as mesmas regras do notebook 12 (o motor é o mesmo, copiado em
 ``dashboard/ibov_barrier``):
 
-- **Ibovespa:** a evidência ``VALIDATION_superficieVol_*`` aprovada mais recente (02) e o RESULTS dela (01), com o
-  SHA-256 conferido; curva DI, q(T) e superfície do RESULTS.
+- **Ibovespa:** a evidência ``VALIDATION_superficieVol_*`` aprovada da data de mercado mais recente (02) e o RESULTS
+  dela (01), com o SHA-256 conferido; curva DI, q(T) e superfície do RESULTS. A vol é a da superfície ajustada (B4,
+  02/12/2026): a forma do sorriso pela mediana dos últimos 20 pregões aprovados (``forma_recente``) e o nível de cada
+  vencimento do dia com pelo menos 3 pontos. A tela mostra também a margem do mesmo termsheet com a superfície do dia.
+  O prazo padrão continua o da superfície do dia (o vencimento mais longo com pelo menos 3 pontos).
 - **S&P 500 em reais (Quanto):** a ``VALIDATION_spx_superficie_*`` aprovada mais recente (11) e o RESULTS dela (07);
   câmbio, vol do câmbio e correlação do ``RESULTS_quanto_*`` do 09 da mesma data; a curva DI1 inteira do SPRD da
   B3 (notebook 00), lida da pasta ``data`` do Git folder de produção.
@@ -36,9 +39,9 @@ import streamlit as st
 
 import formato_br
 import multiativos
-from ibov_barrier.coe import COE, Estruturacao, Participacao, estruturar
+from ibov_barrier.coe import COE, Estruturacao, Participacao, decompor_em, estruturar
 from ibov_barrier.produtos import (ATIVO_SPX, PAR_QUANTO, EstadoMercado, curva_di_longa, estado_ibov,
-                                   estado_spx_brl, insumos_quanto, ultima_rodada_aprovada)
+                                   estado_spx_brl, forma_recente, insumos_quanto, ultima_rodada_aprovada)
 
 DU_ANO = 252
 ATIVOS = {"ibov": "Ibovespa", "spx": "S&P 500 em reais (Quanto)"}
@@ -114,6 +117,7 @@ class MercadoCOE:
     avisos: tuple[str, ...]
     prazo_padrao: int          # DU: o último vencimento da regra da vol
     nota_prazo: str = ""       # por que o padrão é esse (e os vencimentos mais longos que ficaram fora)
+    estado_dia: EstadoMercado | None = None  # IBOV com a superfície ajustada: o mercado com a superfície do dia
 
     @property
     def spot(self) -> float:
@@ -153,10 +157,21 @@ def _avisos_da_rodada(rodada) -> list[str]:
 
 
 def carregar_ibov(pasta) -> MercadoCOE:
+    """O mercado do IBOV com a superfície ajustada; sem ajuste possível, a superfície do dia, com aviso."""
     rodada = ultima_rodada_aprovada(pasta)
-    estado = estado_ibov(rodada)
-    return MercadoCOE("ibov", "IBOV", None, estado, rodada.proveniencia(), tuple(_avisos_da_rodada(rodada)),
-                      _prazo_padrao(estado, "IBOV"), _nota_prazo(estado, "IBOV"))
+    dia = estado_ibov(rodada)
+    avisos = _avisos_da_rodada(rodada)
+    proveniencia = {**rodada.proveniencia(), "superficie": "dia"}
+    estado, estado_dia = dia, None
+    try:
+        forma, info = forma_recente(pasta, ate=rodada.data_mercado)
+        estado, estado_dia = estado_ibov(rodada, forma_sorriso=forma), dia
+        proveniencia.update({k: v for k, v in info.items() if k != "forma_pulados"})
+    except ValueError as exc:
+        avisos.append(f"Superfície ajustada indisponível ({exc}); o preço usa a superfície do dia.")
+    # O prazo padrão é o da superfície do dia (o vencimento mais longo com pelo menos 3 pontos).
+    return MercadoCOE("ibov", "IBOV", None, estado, proveniencia, tuple(avisos), _prazo_padrao(dia, "IBOV"),
+                      _nota_prazo(dia, "IBOV"), estado_dia)
 
 
 def carregar_spx(pasta, ler_dados: Callable[[str], bytes]) -> MercadoCOE:
@@ -296,7 +311,22 @@ def _proveniencia(m: MercadoCOE) -> str:
     if m.quanto:
         texto += (f" | Quanto: {p['quanto_file']} (câmbio {p['cambio']:.4f}, vol {p['vol_cambio']:.2%}, correlação "
                   f"{p['correlacao']:+.3f}) | curva DI: {p['sprd_file']}, até {p['curva_di_ultimo_du']} DU")
+    if p.get("superficie") == "ajustada":
+        n = p["forma_pregoes"]
+        texto += (f" | Superfície ajustada: forma do sorriso de {n} {'pregão' if n == 1 else 'pregões'} "
+                  f"({p['forma_de']} a {p['forma_ate']}; b {p['forma_b']:+.4f}, c {p['forma_c']:+.4f})")
     return texto
+
+
+def _comparacao_dia(m: MercadoCOE, est: Estruturacao) -> str:
+    """A margem e as opções do mesmo termsheet com a superfície do dia (só no IBOV com a superfície ajustada)."""
+    if m.estado_dia is None:
+        return ""
+    final = est.decomposicao_final
+    dia = decompor_em(est, m.estado_dia.com_spread(final.spread_emissor_bp))
+    n = final.nominal
+    return (f"Com a superfície do dia, o mesmo termsheet: opções {dia.opcoes / n:.2%} e margem {dia.margem / n:.2%} "
+            f"do nominal (diferença na margem: {(final.margem - dia.margem) / n:+.2%}).")
 
 
 def render(carregar: Callable[[str], MercadoCOE]):
@@ -375,6 +405,9 @@ def _resultado(m: MercadoCOE, est: Estruturacao):
     c[3].metric("Custos e reservas", f"{(d.custos + d.reservas) / n:.2%}",
                 f"{(custos['custo_distribuicao_ao_ano'] + custos['custo_operacional_ao_ano'] + custos['reservas_ao_ano']):.2%} ao ano",
                 delta_color="off")
+    comparacao = _comparacao_dia(m, est)
+    if comparacao:
+        st.caption(comparacao)
     s = est.solucao
     if s is not None and s.viavel:
         st.success(_do_motor(f"Solver: {s.mensagem} Termsheet resolvido: {ts.descricao()}."))

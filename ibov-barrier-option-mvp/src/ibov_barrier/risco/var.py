@@ -254,3 +254,119 @@ def var_contrato_referencia(market, contract, *, delta: float, gamma: float, pat
              "diferenca_var": cheio.var - taylor.var,
              "diferenca_var_relativa": (cheio.var / taylor.var - 1.0) if taylor.var > 0 else None}
     return bloco, cheio, taylor
+
+
+FATORES_ACEITOS = ("spot", "cambio", "vol", "taxa", "spread")
+
+
+def _chocado(estado: EstadoMercado, *, ativo: str, moeda: str, par: str | None, spot=None, cambio=None, vol=None,
+             taxa=None, spread=None) -> EstadoMercado:
+    """O estado com os fatores informados: spot e câmbio em nível, vol (decimal), taxa e spread (bp) em deslocamento
+    sobre o estado base."""
+    from ibov_barrier.produtos.mercado import CurvaChocada
+
+    e = estado
+    if spot is not None:
+        e = e.com_spot(ativo, spot)
+    if vol is not None:
+        e = e.com_choque_vol(ativo, float(estado.ativo(ativo).choque_vol) + vol)
+    if taxa is not None:
+        e = e.com_curva(moeda, CurvaChocada(estado.curva(moeda), taxa))
+    if cambio is not None:
+        e = e.com_cambio(par, cambio)
+    if spread is not None:
+        e = e.com_spread(float(estado.spread_emissor_bp) + spread)
+    return e
+
+
+def var_fatores(produto: Produto, estado: EstadoMercado, cenarios, *, confianca: float = CONFIANCA,
+                moeda: str = "BRL") -> tuple[pd.DataFrame, dict]:
+    """VaR e ES por reprecificação completa com os fatores conjuntos (B2): cada fator sozinho, a soma dos isolados, o
+    conjunto e o efeito da diversificação (soma − conjunto).
+
+    `cenarios`: `CenariosFatores`. O spot vai por `com_spot`, a vol por `com_choque_vol` (deslocamento paralelo da
+    superfície), a taxa por `CurvaChocada` (deslocamento paralelo da taxa zero), o câmbio por `com_cambio` e o spread
+    do emissor por `com_spread`. Só produtos de fórmula fechada (o COE de participação, vanilla, Quanto): Monte Carlo
+    com vários fatores fica para depois. Num produto Quanto, o fator `cambio` dá zero: o câmbio é fixo no contrato.
+    """
+    if any(isinstance(f, _MonteCarlo) for f in _folhas(produto)):
+        raise NotImplementedError("VaR de fatores conjuntos em produto de Monte Carlo: depois do B2")
+    if estado.vetorial:
+        raise ValueError("o estado base deve ser escalar")
+    desconhecidos = [f for f in cenarios.fatores if f not in FATORES_ACEITOS]
+    if desconhecidos:
+        raise ValueError(f"fatores sem regra de choque: {desconhecidos}")
+    ativo = cenarios.ativo
+    mercado = estado.ativo(ativo)
+    if not math.isclose(float(mercado.spot), cenarios.spot, rel_tol=1e-12):
+        raise ValueError(f"os cenários partem do spot {cenarios.spot}, e o estado tem {float(mercado.spot)}")
+    if "cambio" in cenarios.fatores:
+        x0 = float(estado.cambio(cenarios.par).spot)
+        if not math.isclose(x0, cenarios.cambio, rel_tol=1e-12):
+            raise ValueError(f"os cenários partem do câmbio {cenarios.cambio}, e o estado tem {x0}")
+    base = float(produto.valor(estado))
+    zeros = np.zeros(cenarios.n)
+
+    def reavaliar(com: set[str]) -> np.ndarray:
+        choques = {f: cenarios.choques[f] for f in com if f in ("vol", "taxa", "spread")}
+        if "spot" in com:
+            choques["spot"] = cenarios.spots()
+        if "cambio" in com:
+            choques["cambio"] = cenarios.cambios()
+        e = _chocado(estado, ativo=ativo, moeda=moeda, par=cenarios.par, **choques)
+        valores = np.asarray(produto.valor(e), dtype=float)
+        return valores if valores.shape == (cenarios.n,) else zeros + valores
+
+    linhas, resultados = [], {}
+    for fator in cenarios.fatores:
+        r = _resultado(fator, reavaliar({fator}) - base, confianca, base, f"só o fator {fator}")
+        resultados[fator] = r
+        linhas.append({"fator": fator, "var": r.var, "es": r.es})
+    soma_var = sum(r.var for r in resultados.values())
+    soma_es = sum(r.es for r in resultados.values())
+    conjunto = _resultado("conjunto", reavaliar(set(cenarios.fatores)) - base, confianca, base,
+                          "fatores conjuntos (normal multivariada, covariância EWMA)")
+    resultados["conjunto"] = conjunto
+    linhas += [{"fator": "soma dos isolados", "var": soma_var, "es": soma_es},
+               {"fator": "conjunto", "var": conjunto.var, "es": conjunto.es},
+               {"fator": "diversificação", "var": conjunto.var - soma_var, "es": conjunto.es - soma_es}]
+    tabela = pd.DataFrame(linhas)
+    tabela.attrs.update(valor_base=base, cenarios=cenarios.descricao(), confianca=confianca)
+    return tabela, resultados
+
+
+def pnl_historico(produto: Produto, estado: EstadoMercado, variacoes_diarias: pd.DataFrame, *, ativo: str = "IBOV",
+                  moeda: str = "BRL", par: str = "USDBRL", fatores=None) -> pd.DataFrame:
+    """Cenários históricos (B2): cada variação diária real do histórico aplicada de uma vez ao produto de hoje, com
+    reprecificação completa. O P&L de cada dia é o que a posição faria se aquele movimento se repetisse agora,
+    inclusive os choques de evento (as eleições de 05/10 e 26/10/2026). Ordenado do pior para o melhor.
+
+    `fatores`: padrão, as colunas de `variacoes_diarias` com regra de choque (spot, câmbio, vol, taxa, spread). O
+    spot e o câmbio vão por X_0·exp(retorno), a vol e o spread por deslocamento e a taxa por `CurvaChocada`. Um fator
+    fora de `fatores` fica como está hoje. Só fórmula fechada.
+    """
+    if fatores is None:
+        fatores = tuple(c for c in variacoes_diarias.columns if c in FATORES_ACEITOS)
+    desconhecidos = [f for f in fatores if f not in FATORES_ACEITOS]
+    if desconhecidos:
+        raise ValueError(f"fatores sem regra de choque: {desconhecidos}")
+    if any(isinstance(f, _MonteCarlo) for f in _folhas(produto)):
+        raise NotImplementedError("cenários históricos em produto de Monte Carlo: depois do B2")
+    if estado.vetorial:
+        raise ValueError("o estado base deve ser escalar")
+    v = variacoes_diarias.dropna(subset=list(fatores))
+    if v.empty:
+        raise ValueError("sem variações para os cenários históricos")
+    base = float(produto.valor(estado))
+    x = {f: v[f].to_numpy(dtype=float) for f in fatores}
+    if "spot" in x:
+        x["spot"] = float(estado.ativo(ativo).spot) * np.exp(x["spot"])
+    if "cambio" in x:
+        x["cambio"] = float(estado.cambio(par).spot) * np.exp(x["cambio"])
+    e = _chocado(estado, ativo=ativo, moeda=moeda, par=par, **x)
+    valores = np.asarray(produto.valor(e), dtype=float)
+    tabela = v[[c for c in ("du", *fatores) if c in v.columns]].copy()
+    tabela["pnl"] = valores - base if valores.shape == (len(v),) else np.full(len(v), float(valores) - base)
+    tabela = tabela.sort_values("pnl")
+    tabela.attrs.update(valor_base=base)
+    return tabela

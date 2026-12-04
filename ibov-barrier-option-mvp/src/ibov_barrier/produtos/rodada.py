@@ -1,13 +1,20 @@
 """Mercado de uma rodada aprovada do pipeline (etapa A5 do plano de COE; regra da vol revista no A6).
 
-**Rodada aprovada.** `ultima_rodada_aprovada(pasta)` lê a evidência `VALIDATION_<prefixo>_*.json` mais recente e
-aplica as exigências do notebook 03:
+**Rodada aprovada.** `ultima_rodada_aprovada(pasta)` escolhe a evidência `VALIDATION_<prefixo>_*.json` aprovada da
+data de mercado mais recente (na mesma data, a de execução mais nova) e aplica as exigências do notebook 03:
 - schema 1, FAIL = 0, aprovada para risco, decisão APROVADO ou APROVADO COM RESSALVAS;
 - o RESULTS da validação existe e tem o SHA-256 registrado (um RESULTS alterado depois da validação é recusado);
 - RESULTS no schema 2 do notebook 01, com a mesma data de mercado da validação.
 
-Uma evidência não aprovada é pulada (e listada em `ignoradas`). Uma falha de integridade (SHA-256, arquivo ausente,
-datas divergentes) para tudo: o estruturador precisa saber, e a rodada anterior não entra no lugar sem aviso.
+Uma evidência não aprovada é pulada (e listada em `ignoradas` se passaria na frente da escolhida). Uma falha de
+integridade (SHA-256, arquivo ausente, datas divergentes) para tudo: o estruturador precisa saber, e a rodada anterior
+não entra no lugar sem aviso.
+
+**Pela data de mercado (04/12/2026).** Até aqui valia a execução mais nova. Uma data antiga refeita depois (os
+backfills de outubro, as datas de 28/10, 30/10 e 06/11 refeitas em 12/11/2026 à tarde) passava na frente da rodada do
+dia até a rodada seguinte: o app e o notebook 12 precificariam com o mercado de 28/10. Uma rodada não roda antes da
+data de mercado dela, então a leitura vai do carimbo mais novo para o mais antigo e para quando o carimbo chega na data
+escolhida.
 
 **Pasta.** A `pasta` pode ser um caminho local (os notebooks) ou qualquer objeto com `nomes()`, `ler(nome)` e
 `caminho(nome)` (o protocolo `Pasta`). O app lê o Workspace pelo SDK com uma pasta assim (A7), e as exigências acima
@@ -51,6 +58,12 @@ vencimento:
 
 O mínimo de pontos vale depois da limpeza. `regra_01` usa todos os pontos, como o 01.
 
+**Superfície ajustada (B4, 02/12).** Com `forma_sorriso`, `estado_ibov` troca os pontos do dia pelo ajuste conjunto
+do sorriso (`produtos.sorriso`): o nível de cada vencimento do dia, a forma dada e uma grade de k. A limpeza e a
+regra acima valem sobre a grade. A forma é a mediana dos últimos 20 pregões (por data de mercado):
+`forma_recente(pasta, ate=data)` lê as rodadas aprovadas da janela para o preço (notebook 12 e app);
+`risco.formas_diarias` faz a mesma conta sobre o histórico, para o risco.
+
 **Duas bases de tempo.** O T da superfície é ACT/365 (dias corridos / 365, notebook 01). O prazo dos produtos do
 IBOV é DU/252, a base da curva DI. `estado_ibov` converte o prazo pelo calendário da B3 a partir da data de mercado:
 o DU vira a data da sessão de número DU, e daí os dias corridos. A vol é consultada no T ACT/365. No pricer, que
@@ -73,6 +86,8 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from ibov_barrier.produtos.mercado import DU_ANO, CurvaDI, EstadoMercado, MercadoAtivo
+from ibov_barrier.produtos.sorriso import (JANELA_FORMA, FormaSorriso, ajustar_sorriso, forma_mediana,
+                                           superficie_ajustada)
 
 DECISOES_APROVADAS = ("APROVADO", "APROVADO COM RESSALVAS")
 SCHEMA_VALIDACAO = 1
@@ -189,53 +204,174 @@ def _motivo_reprovacao(validacao: dict) -> str | None:
     return None
 
 
+def _data_da_validacao(validacao: dict) -> date | None:
+    try:
+        return date.fromisoformat(str(validacao.get("market_date"))[:10])
+    except ValueError:
+        return None
+
+
 def ultima_rodada_aprovada(pasta: Pasta | Path | str, prefixo: str = "superficieVol", *,
                            arquivo_validacao: str | None = None) -> Rodada:
-    """A rodada aprovada mais recente em `pasta` (ou a de `arquivo_validacao`, para backfill).
+    """A rodada aprovada da data de mercado mais recente em `pasta`, a de execução mais nova nessa data (ou a de
+    `arquivo_validacao`, para backfill). Uma data antiga refeita depois não passa na frente (ver o docstring do módulo).
 
     `pasta`: caminho local ou um objeto `Pasta` (o Workspace lido pelo SDK, no app).
     """
-    from ibov_barrier.results_bundle import read_bundle
-
     fonte = como_pasta(pasta)
-    padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
     if arquivo_validacao:
-        candidatos = [arquivo_validacao]
         if arquivo_validacao not in fonte.nomes():
             raise RuntimeError(f"Validação não encontrada: {fonte.caminho(arquivo_validacao)}")
-    else:
-        datados = [(c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))]
-        candidatos = [nome for _, nome in sorted(datados, reverse=True)]
-        if not candidatos:
-            raise RuntimeError(f"Nenhuma validação VALIDATION_{prefixo}_*.json em {fonte.caminho('')}. "
-                               "Rode o pipeline (01 e 02) antes.")
-
-    ignoradas = []
-    for nome in candidatos:
-        validacao = json.loads(fonte.ler(nome).decode("utf-8"))
+        validacao = json.loads(fonte.ler(arquivo_validacao).decode("utf-8"))
         motivo = _motivo_reprovacao(validacao)
         if motivo:
-            if arquivo_validacao:
-                raise RuntimeError(f"{nome} não está aprovada: {motivo}")
-            ignoradas.append(f"{nome}: {motivo}")
-            continue
-        results = str(validacao.get("results_file", ""))
+            raise RuntimeError(f"{arquivo_validacao} não está aprovada: {motivo}")
+        return _rodada_conferida(fonte, arquivo_validacao, validacao, prefixo)
+
+    padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
+    datados = sorted(((c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))), reverse=True)
+    if not datados:
+        raise RuntimeError(f"Nenhuma validação VALIDATION_{prefixo}_*.json em {fonte.caminho('')}. "
+                           "Rode o pipeline (01 e 02) antes.")
+    escolhida, reprovadas = None, []  # (data, carimbo, nome, validacao); (data, carimbo, texto)
+    for carimbo, nome in datados:
+        if escolhida is not None and carimbo.date() <= escolhida[0]:
+            break  # executada na data escolhida ou antes: a data de mercado dela não é mais recente
+        validacao = json.loads(fonte.ler(nome).decode("utf-8"))
+        data = _data_da_validacao(validacao)
+        motivo = _motivo_reprovacao(validacao) or (None if data else "market_date ausente ou inválida")
+        if motivo:
+            reprovadas.append((data, carimbo, f"{nome}: {motivo}"))
+        elif escolhida is None or data > escolhida[0]:
+            escolhida = (data, carimbo, nome, validacao)
+    if escolhida is None:
+        raise RuntimeError("Nenhuma validação aprovada: " + "; ".join(texto for _, _, texto in reprovadas))
+    data, carimbo, nome, validacao = escolhida
+    # As reprovadas que passariam na frente: data mais recente, ou a mesma data executada depois.
+    ignoradas = tuple(texto for d, c, texto in reprovadas if d is None or (d, c) > (data, carimbo))
+    return _rodada_conferida(fonte, nome, validacao, prefixo, ignoradas)
+
+
+def _rodada_conferida(fonte: Pasta, nome: str, validacao: dict, prefixo: str, ignoradas: tuple = ()) -> Rodada:
+    """A rodada de uma validação aprovada, com o RESULTS conferido (existe, SHA-256, schema, data de mercado);
+    `RuntimeError` com o motivo se não confere."""
+    from ibov_barrier.results_bundle import read_bundle
+
+    results = str(validacao.get("results_file", ""))
+    try:
+        dados = fonte.ler(results)
+    except FileNotFoundError:
+        raise RuntimeError(f"RESULTS aprovado não encontrado: {fonte.caminho(results)}") from None
+    sha = hashlib.sha256(dados).hexdigest()
+    if sha != validacao.get("results_sha256"):
+        raise RuntimeError(f"{results} foi alterado depois da validação (SHA-256 divergente).")
+    objetos = read_bundle(BytesIO(dados))
+    meta = objetos.get("metadata", {})
+    if prefixo == "superficieVol" and meta.get("schema_version") != SCHEMA_RESULTS_IBOV:
+        raise RuntimeError(f"{results}: RESULTS do IBOV com schema_version {meta.get('schema_version')} "
+                           f"(esperado {SCHEMA_RESULTS_IBOV}).")
+    if validacao.get("market_date") != meta.get("market_date"):
+        raise RuntimeError("Data de mercado divergente entre RESULTS e VALIDATION.")
+    return Rodada(fonte.caminho(nome), fonte.caminho(results), sha, validacao, objetos, tuple(ignoradas))
+
+
+def _rodadas_por_execucao(fonte: Pasta, prefixo: str, limite: date | None, parar=None):
+    """As rodadas aprovadas de `fonte`, uma por data de mercado (a validação aprovada mais nova da data), até `limite`
+    (inclusive), na ordem dos arquivos: do carimbo de execução mais novo para o mais antigo. Gerador de
+    `(carimbo, data, rodada, motivo)`, que lê cada arquivo só quando chega nele e termina antes de ler o primeiro
+    carimbo em que `parar(carimbo)` é verdadeiro.
+
+    Uma validação não aprovada, ilegível ou cujo RESULTS não confere (ausente, alterado, de outro schema ou ilegível)
+    vem com `rodada = None` e o motivo (`data = None` se a própria validação é ilegível), e a data fica para uma
+    validação mais antiga: a mesma escolha de `risco.diario` sobre o histórico.
+    """
+    padrao = re.compile(rf"^VALIDATION_{re.escape(prefixo)}_(\d{{8}})_(\d{{6}})\.json$")
+    datados = sorted(((c, nome) for nome in fonte.nomes() if (c := _carimbo(nome, padrao))), reverse=True)
+    vistas = set()
+    for carimbo, nome in datados:
+        if parar is not None and parar(carimbo):
+            return
         try:
-            dados = fonte.ler(results)
-        except FileNotFoundError:
-            raise RuntimeError(f"RESULTS aprovado não encontrado: {fonte.caminho(results)}") from None
-        sha = hashlib.sha256(dados).hexdigest()
-        if sha != validacao.get("results_sha256"):
-            raise RuntimeError(f"{results} foi alterado depois da validação (SHA-256 divergente).")
-        objetos = read_bundle(BytesIO(dados))
-        meta = objetos.get("metadata", {})
-        if prefixo == "superficieVol" and meta.get("schema_version") != SCHEMA_RESULTS_IBOV:
-            raise RuntimeError(f"{results}: RESULTS do IBOV com schema_version {meta.get('schema_version')} "
-                               f"(esperado {SCHEMA_RESULTS_IBOV}).")
-        if validacao.get("market_date") != meta.get("market_date"):
-            raise RuntimeError("Data de mercado divergente entre RESULTS e VALIDATION.")
-        return Rodada(fonte.caminho(nome), fonte.caminho(results), sha, validacao, objetos, tuple(ignoradas))
-    raise RuntimeError("Nenhuma validação aprovada: " + "; ".join(ignoradas))
+            validacao = json.loads(fonte.ler(nome).decode("utf-8"))
+            data = date.fromisoformat(str(validacao.get("market_date"))[:10])
+        except Exception as exc:  # uma evidência ilegível não derruba a janela
+            yield carimbo, None, None, f"{nome}: {type(exc).__name__}: {exc}"
+            continue
+        if (limite is not None and data > limite) or data in vistas:
+            continue
+        motivo = _motivo_reprovacao(validacao)
+        if motivo:
+            yield carimbo, data, None, f"{nome}: {motivo}"
+            continue
+        try:
+            rodada = _rodada_conferida(fonte, nome, validacao, prefixo)
+        except RuntimeError as exc:
+            yield carimbo, data, None, f"{nome}: {exc}"
+            continue
+        except Exception as exc:  # RESULTS ilegível: fica de fora, como em `risco.ler_historico`
+            yield carimbo, data, None, f"{nome}: {type(exc).__name__}: {exc}"
+            continue
+        vistas.add(data)
+        yield carimbo, data, rodada, ""
+
+
+def rodadas_aprovadas(pasta: Pasta | Path | str, prefixo: str = "superficieVol", *, ate: date | None = None):
+    """As rodadas aprovadas, uma por data de mercado (a validação aprovada mais nova da data), até `ate` (inclusive).
+    Gerador de `(rodada, motivo)`: lê cada RESULTS só quando chega nele.
+
+    A ordem é a dos arquivos, do carimbo de execução mais novo para o mais antigo. Normalmente é a das datas de
+    mercado, mas uma rodada refeita depois (o backfill de uma data antiga) vem na posição do carimbo dela.
+
+    Uma validação não aprovada, ilegível ou cujo RESULTS não confere vem com `rodada = None` e o motivo, e a data fica
+    para uma validação mais antiga. Diferente de `ultima_rodada_aprovada`, uma falha de integridade não para tudo:
+    aqui a rodada é uma entre várias (a forma do sorriso de `forma_recente`).
+    """
+    limite = None if ate is None else date.fromisoformat(str(ate)[:10])
+    for _, _, rodada, motivo in _rodadas_por_execucao(como_pasta(pasta), prefixo, limite):
+        yield rodada, motivo
+
+
+def forma_recente(pasta: Pasta | Path | str, *, ate: date, janela: int = JANELA_FORMA) -> tuple[FormaSorriso, dict]:
+    """A forma do sorriso da superfície ajustada (`produtos.sorriso`) para a rodada de `ate`: a mediana da forma
+    ajustada nos últimos `janela` pregões do IBOV com ajuste, `ate` incluído, sem olhar o futuro. É a mesma conta de
+    `risco.formas_diarias`, lendo só as rodadas da janela.
+
+    Um pregão entra se a rodada é aprovada, o mercado se monta (`estado_ibov`) e o ajuste do dia sai. A janela são as
+    `janela` datas de mercado mais recentes com ajuste, e não as últimas execuções: uma data antiga refeita depois
+    tem um carimbo novo, mas só entra se for uma dessas datas. A leitura para quando o carimbo de execução fica antes
+    da data mais antiga da janela: uma rodada não roda antes da data de mercado dela, então as mais antigas não entram.
+
+    Devolve a forma e a proveniência (b, c, pregões, primeira e última data, os pulados da janela). `ValueError` se
+    nenhum pregão entra.
+    """
+    if int(janela) < 1:
+        raise ValueError("a janela da forma deve ter pelo menos 1 pregão")
+    janela = int(janela)
+    limite = date.fromisoformat(str(ate)[:10])
+    formas, puladas = {}, []  # data de mercado -> forma do dia; (data, motivo)
+
+    def parar(carimbo) -> bool:  # executada antes da data mais antiga da janela: as datas dela também são
+        return len(formas) >= janela and carimbo.date() < sorted(formas)[-janela]
+
+    for _, data, rodada, motivo in _rodadas_por_execucao(como_pasta(pasta), "superficieVol", limite, parar):
+        if rodada is None:
+            puladas.append((data, motivo))
+            continue
+        try:
+            estado_ibov(rodada)
+            ajuste = ajustar_sorriso(rodada.objetos["surface_data"])
+        except ValueError as exc:
+            puladas.append((data, f"{data}: {exc}"))
+            continue
+        formas[data] = ajuste.forma
+    if not formas:
+        raise ValueError(f"nenhum pregão aprovado do IBOV com ajuste do sorriso até {ate}: "
+                         + "; ".join(m for _, m in puladas))
+    datas = sorted(formas)[-janela:]
+    forma = forma_mediana([formas[d] for d in datas])
+    return forma, {"superficie": "ajustada", "forma_b": forma.b, "forma_c": forma.c, "forma_pregoes": len(datas),
+                   "forma_janela": janela, "forma_de": datas[0].isoformat(), "forma_ate": datas[-1].isoformat(),
+                   "forma_pulados": [m for d, m in puladas if d is None or d >= datas[0]]}
 
 
 # ----------------------------------------------------------------------------------- bases de tempo
@@ -638,8 +774,12 @@ def _q_linear_em_du(tenores_du: np.ndarray, q: np.ndarray):
 
 
 def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo: str = "IBOV",
-                min_pontos: int = MIN_PONTOS_VENCIMENTO) -> EstadoMercado:
-    """`EstadoMercado` do IBOV a partir de uma `Rodada` (ou dos objetos de um RESULTS do notebook 01)."""
+                min_pontos: int = MIN_PONTOS_VENCIMENTO, forma_sorriso: FormaSorriso | None = None) -> EstadoMercado:
+    """`EstadoMercado` do IBOV a partir de uma `Rodada` (ou dos objetos de um RESULTS do notebook 01).
+
+    Com `forma_sorriso`, a superfície é a do ajuste conjunto do sorriso (`produtos.sorriso`): os níveis do dia com
+    essa forma, numa grade de k. Sem ela, os pontos do dia, como o 01 gravou.
+    """
     from ibov_barrier.di_curve.curve import DiscountCurve
 
     objetos = rodada.objetos if isinstance(rodada, Rodada) else rodada
@@ -654,7 +794,16 @@ def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo:
     curva = CurvaDI(DiscountCurve.from_di1(tenores, np.expm1(curva_df["r_cont"].to_numpy(dtype=float))))
     dividendos = _q_linear_em_du(tenores, curva_df["q_cont"].to_numpy(dtype=float))
 
-    sup = objetos["surface_data"].dropna(subset=["log_moneyness", "T", "implied_vol"])
+    sup = objetos["surface_data"]
+    avisos = []
+    if forma_sorriso is not None:
+        ajuste = ajustar_sorriso(sup, forma_sorriso)
+        sup = superficie_ajustada(sup, ajuste)
+        fora = sup.attrs["fora_do_calendario"]
+        avisos.append(f"Superfície ajustada: forma b = {ajuste.forma.b:+.4f}, c = {ajuste.forma.c:+.4f}; "
+                      f"{ajuste.total_pontos} pontos no ajuste, {ajuste.fora} fora"
+                      + (f"; vencimentos fora pela arbitragem de calendário (DU): {fora}" if fora else "") + ".")
+    sup = sup.dropna(subset=["log_moneyness", "T", "implied_vol"])
     sup = sup.drop_duplicates(["T", "log_moneyness"])
     spot = float(meta["spot"])
     data = date.fromisoformat(str(meta["market_date"])[:10]) if meta.get("market_date") else None
@@ -663,7 +812,6 @@ def estado_ibov(rodada: Rodada | dict, *, spread_emissor_bp: float = 0.0, ativo:
     tipos = sup["option_type"].to_numpy() if "option_type" in sup.columns else None
     negocios = sup["trades"].to_numpy(dtype=float) if "trades" in sup.columns else None
 
-    avisos = []
     if conversao is None:
         avisos.append("RESULTS sem data de mercado: a vol é consultada no prazo DU/252, sem a conversão para "
                       "ACT/365.")

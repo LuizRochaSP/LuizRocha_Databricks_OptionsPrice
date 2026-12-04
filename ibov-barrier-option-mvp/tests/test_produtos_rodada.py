@@ -185,6 +185,25 @@ class TestRodadaAprovada(unittest.TestCase):
         self.assertEqual(len(rodada.ignoradas), 1)
         self.assertIn("20261125_190000", rodada.ignoradas[0])
 
+    def test_data_antiga_refeita_depois_nao_passa_na_frente(self):
+        # 21/11 e 24/11 rodaram na manhã seguinte; 21/11 foi refeita em 25/11 à tarde, depois da rodada de 24/11.
+        _gravar_rodada(self.pasta, "20251122_080000", market_date="2025-11-21")
+        _gravar_rodada(self.pasta, "20251125_080000", market_date="2025-11-24")
+        _gravar_rodada(self.pasta, "20251125_150000", market_date="2025-11-21")
+        rodada = ultima_rodada_aprovada(self.pasta)
+        self.assertEqual(rodada.validacao_path.name, "VALIDATION_superficieVol_20251125_080000.json")
+        self.assertEqual(rodada.data_mercado.isoformat(), "2025-11-24")
+        self.assertEqual(rodada.ignoradas, ())
+        # Uma data mais nova reprovada entra em `ignoradas`; uma data antiga reprovada, não.
+        _gravar_rodada(self.pasta, "20251126_080000", market_date="2025-11-25", decisao="REPROVADO", fail=1)
+        _gravar_rodada(self.pasta, "20251126_120000", market_date="2025-11-20", decisao="REPROVADO", fail=1)
+        # Executada na data escolhida: a leitura para antes dela (um JSON ilegível nem é aberto).
+        (self.pasta / "VALIDATION_superficieVol_20251124_080000.json").write_text("{", encoding="utf-8")
+        rodada = ultima_rodada_aprovada(self.pasta)
+        self.assertEqual(rodada.validacao_path.name, "VALIDATION_superficieVol_20251125_080000.json")
+        self.assertEqual(len(rodada.ignoradas), 1)
+        self.assertIn("20251126_080000", rodada.ignoradas[0])
+
     def test_outro_prefixo_nao_entra(self):
         _gravar_rodada(self.pasta, "20261124_190000")
         (self.pasta / "VALIDATION_spx_superficie_20261126_100000.json").write_text("{}", encoding="utf-8")
@@ -202,7 +221,8 @@ class TestRodadaAprovada(unittest.TestCase):
     def test_falhas_de_integridade_param(self):
         casos = {
             "SHA-256": dict(sha="0" * 64),
-            "Data de mercado divergente": dict(data_validacao="2025-11-21"),
+            # A validação diz 25/11 (a data mais recente, então a escolhida) e o RESULTS diz 24/11.
+            "Data de mercado divergente": dict(data_validacao="2025-11-25"),
             "schema_version": dict(schema=1),
         }
         for mensagem, campos in casos.items():

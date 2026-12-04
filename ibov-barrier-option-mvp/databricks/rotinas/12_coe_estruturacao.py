@@ -28,6 +28,15 @@
 # MAGIC K < F, calls com K ≥ F) e sai o menor conjunto de pontos para a call não subir com o strike (arbitragem
 # MAGIC estática). A perda de convexidade só é reportada. A tabela de cobertura mostra o que saiu.
 # MAGIC
+# MAGIC **Superfície ajustada do IBOV (B4, 02/12/2026; widget `superficie`, padrão `ajustada`).** No prazo dos COEs, a
+# MAGIC superfície do dia tem um vencimento só, com 3 a 6 pontos de último negócio, e o cap costuma ficar além do último
+# MAGIC strike: a vol dos strikes do produto pulava e voltava no dia seguinte. A ajustada usa os pontos de todos os
+# MAGIC vencimentos do dia: vol = a(vencimento) + b·x + c·x², x = ln(K/F)/√T, com a forma (b, c) pela mediana dos
+# MAGIC últimos 20 pregões aprovados (`forma_recente`) e o nível de cada vencimento com pelo menos 3 pontos no dia. No
+# MAGIC histórico até 01/12/2026, ela cortou o resíduo da explicação do P&L de 49,5% para 12,3% e a oscilação diária
+# MAGIC do valor do COE de 2.786 para 936 R$ por milhão. A conferência com o 01 usa a superfície do dia, e a seção 3
+# MAGIC mostra a decomposição do mesmo termsheet nas duas superfícies.
+# MAGIC
 # MAGIC **S&P 500 em reais (`ativo = spx`, A6, segundo caso).** O COE paga em reais o retorno do SPX, sem câmbio (Quanto):
 # MAGIC - SPX: a evidência `VALIDATION_spx_superficie_*.json` aprovada mais recente (notebook 11) e o RESULTS dela
 # MAGIC   (notebook 07), com o SHA-256 conferido: spot, forward e r de cada vencimento e os pontos da superfície;
@@ -62,6 +71,8 @@ dbutils.library.restartPython()
 
 # DBTITLE 1,Termsheet, custos e solver (widgets)
 dbutils.widgets.dropdown("ativo", "ibov", ["ibov", "spx"], "Ativo (ibov; spx = S&P 500 em reais, Quanto)")
+dbutils.widgets.dropdown("superficie", "ajustada", ["ajustada", "dia"],
+                         "ibov: superfície da vol (ajustada = forma de 20 pregões; dia = pontos do 01)")
 dbutils.widgets.text("validacao", "", "Validação VALIDATION_*.json do ativo (vazio = a mais recente aprovada)")
 dbutils.widgets.text("quanto", "", "spx: RESULTS_quanto_*.csv (vazio = o mais recente da data do SPX)")
 dbutils.widgets.text("pasta_dados", "", "spx: pasta data com o SPRD (vazio = a do Git folder de produção)")
@@ -111,15 +122,16 @@ sys.path.insert(0, SRC)
 importlib.invalidate_caches()
 
 from ibov_barrier.b3_arquivos import gravar_atomico
-from ibov_barrier.coe import Participacao, estruturar
+from ibov_barrier.coe import Participacao, decompor_em, estruturar
 from ibov_barrier.market_date import expected_market_date
 from ibov_barrier.produtos import (ATIVO_SPX, PAR_QUANTO, conferir_curva_di, conferir_referencia, curva_di_longa,
-                                   dias_uteis_b3, estado_ibov, estado_spx_brl, insumos_quanto, prazo_por_cobertura,
-                                   sprd_mais_recente, ultima_rodada_aprovada)
+                                   dias_uteis_b3, estado_ibov, estado_spx_brl, forma_recente, insumos_quanto,
+                                   prazo_por_cobertura, sprd_mais_recente, ultima_rodada_aprovada)
 
 user_home = "/".join(notebook_path.split("/")[:4])          # /Workspace/Users/<usuário>
 results_root = Path(user_home) / "ibov-barrier-results"
 ATIVO = dbutils.widgets.get("ativo")
+SUPERFICIE = dbutils.widgets.get("superficie")
 PASTA_DADOS = Path(dbutils.widgets.get("pasta_dados").strip()
                    or f"{user_home}/LuizRocha_Databricks_OptionsPrice/ibov-barrier-option-mvp/data")
 
@@ -173,13 +185,26 @@ print("Código de:", SRC, "| resultados em:", results_root, "| ativo:", ATIVO)
 
 validacao_widget = dbutils.widgets.get("validacao").strip() or None
 avisos_rodada = []
+estado_dia = None  # IBOV com a superfície ajustada: o mercado com a superfície do dia, para comparar
 if ATIVO == "ibov":
     rodada = ultima_rodada_aprovada(results_root, arquivo_validacao=validacao_widget)
     estado = estado_ibov(rodada, spread_emissor_bp=SPREAD_BP)
     NOME_ATIVO, QUANTO, BOLSA, DATA_EMISSAO = "IBOV", None, "B3", rodada.data_mercado
-    proveniencia = rodada.proveniencia()
+    proveniencia = {**rodada.proveniencia(), "superficie": "dia"}
     CHAVE_CONFERENCIA = "conferencia_01"
+    # A conferência com o 01 é sobre a superfície do dia (os pontos que o 01 gravou).
     conferencia = conferir_referencia(estado, rodada.metadata)
+    if SUPERFICIE == "ajustada":
+        try:
+            forma, info_forma = forma_recente(results_root, ate=rodada.data_mercado)
+            estado_dia, estado = estado, estado_ibov(rodada, spread_emissor_bp=SPREAD_BP, forma_sorriso=forma)
+            proveniencia.update({k: v for k, v in info_forma.items() if k != "forma_pulados"})
+            print(f"Superfície ajustada: forma b = {forma.b:+.4f}, c = {forma.c:+.4f}, mediana de "
+                  f"{info_forma['forma_pregoes']} pregões ({info_forma['forma_de']} a {info_forma['forma_ate']})")
+            for pulado in info_forma["forma_pulados"]:
+                print("  pregão fora da forma:", pulado)
+        except ValueError as exc:
+            avisos_rodada.append(f"Superfície ajustada indisponível ({exc}); o preço usa a superfície do dia.")
     # 0,01 bp, 1 bp, 0,1 ponto de vol. A "regra do COE" não entra: a diferença dela para o 01 é de modelo.
     limites = {"r(T)": 1e-6, "q(T)": 1e-4, "vol no strike (regra do 01)": 1e-3}
     for linha in conferencia:
@@ -299,6 +324,18 @@ display(cascata(est.decomposicao))
 if est.solucao is not None:
     print(f"Solver ({est.solucao.situacao}): {est.solucao.mensagem}")
     display(cascata(est.solucao.decomposicao))
+comparacao_dia = None
+if estado_dia is not None:
+    # O termsheet final na superfície do dia, com os mesmos custos: quanto a superfície ajustada muda o preço.
+    final, dia = est.decomposicao_final, decompor_em(est, estado_dia)
+    comparacao_dia = {"superficie_dia": dia.como_dict(), "diferenca_opcoes": final.opcoes - dia.opcoes,
+                      "diferenca_margem": final.margem - dia.margem}
+    print(f"Superfície do dia, mesmo termsheet: opções {dia.opcoes / dia.nominal:.4%} e margem "
+          f"{dia.margem / dia.nominal:.4%} do nominal (ajustada: {final.opcoes / final.nominal:.4%} e "
+          f"{final.margem / final.nominal:.4%}; diferença na margem {comparacao_dia['diferenca_margem']:+,.2f} R$)")
+    display(pd.DataFrame({"Rubrica": [r for r, _, _ in final.linhas()],
+                          "Ajustada (% do nominal)": [100 * f for _, _, f in final.linhas()],
+                          "Do dia (% do nominal)": [100 * f for _, _, f in dia.linhas()]}))
 display(pd.DataFrame({perna: g.como_dict() for perna, g in est.gregas.items()}))
 display(pd.DataFrame({"DU": [int(du) for du in est.dv01_vertices], "DV01 (R$ por +1 bp)": list(est.dv01_vertices.values())}))
 
@@ -312,8 +349,9 @@ display(pd.DataFrame({"DU": [int(du) for du in est.dv01_vertices], "DV01 (R$ por
 agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
 if dbutils.widgets.get("gravar") == "sim":
     destino = results_root / f"COE_estruturacao_{agora:%Y%m%d_%H%M%S}.json"
-    payload = {"schema_version": 5, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
-               "ativo": ATIVO, **proveniencia, CHAVE_CONFERENCIA: conferencia, "estruturacao": est.como_dict()}
+    payload = {"schema_version": 6, "timestamp": agora.isoformat(), "notebook": "12_coe_estruturacao",
+               "ativo": ATIVO, **proveniencia, CHAVE_CONFERENCIA: conferencia, "estruturacao": est.como_dict(),
+               "comparacao_superficie_do_dia": comparacao_dia}
     gravar_atomico(destino, json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
     print("Gravado:", destino.name)
 else:
