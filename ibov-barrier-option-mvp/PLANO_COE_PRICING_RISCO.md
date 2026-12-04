@@ -1314,8 +1314,62 @@ $$
       - `ignoradas` lista só as reprovadas que passariam na frente.
     - **Teste novo:** refaz uma data antiga depois da rodada do dia. O código antigo falha nele.
   - 618 testes passaram.
-  - Falta a conferência no Genie: a regra nova no histórico de execuções, o B4 de 108 DU pelo código com 3 pontos e
-    o COE de referência. Depois vêm o merge no main e o deploy, este só com o OK do usuário.
+- **Conferência em 04/12/2026** (Genie, Pull de `c6c5894` para `15b59b4`, 55 s, rodada de 03/12):
+  - **A rodada pela data de mercado.** A função nova escolhe a mesma rodada que o replay das 106 validações do IBOV,
+    todas aprovadas.
+    - Nenhuma execução rodou antes da própria data de mercado, nem no IBOV (106) nem no S&P 500 (8). É isso que
+      deixa a leitura parar cedo.
+    - Hoje as duas regras dão a mesma rodada: 03/12 no IBOV e 02/12 no S&P 500.
+    - Em 6 períodos, 139,6 horas no total, a regra antiga teria usado uma data mais velha que a mais recente
+      aprovada. No S&P 500, em nenhum.
+
+      | De | Até | Horas | A regra antiga usaria | A nova usa |
+      | :--- | :--- | ---: | :--- | :--- |
+      | 17/10 13h11 | 17/10 14h15 | 1,1 | 03/08 a 10/09 | 14/10 |
+      | 17/10 14h21 | 17/10 14h22 | 0,0 | 01/10 a 05/10 | 15/10 |
+      | 17/10 18h46 | 20/10 08h02 | 61,3 | 07/08 a 29/09 | 16/10 |
+      | 28/10 12h42 | 30/10 08h02 | 43,3 | 29/09 a 16/10 | 27/10 |
+      | 12/11 14h55 | 13/11 08h02 | 17,1 | 28/10 a 06/11 | 11/11 |
+      | 26/11 15h13 | 27/11 08h02 | 16,8 | 24/11 | 25/11 |
+
+    - O período de 12/11 começa às 14h55, com a refeita de 30/10, e não às 15h10.
+    - O de 26/11 é novo: 24/11 foi refeita às 15h13.
+    - Todos caem antes de 01/12, quando a página de COE entrou em produção.
+  - **SDK, como o app:** a rodada em 0,9 s e 2 downloads; com a forma, 13,9 s e 56 downloads. O app guarda o mercado
+    por 10 minutos.
+  - **A superfície ajustada na rodada de 03/12.** A forma é b = −0,0613 e c = +0,1989, a mediana de 04/11 a 03/12.
+    - São 20 datas em 21 pregões: falta 09/11, a lacuna que o histórico já tinha.
+    - O ajuste usou 74 pontos, nenhum fora.
+    - Os 5 vencimentos têm pelo menos 3 pontos e entram com nível nas duas superfícies:
+
+      | Vencimento | Pontos no ajuste | Nível |
+      | ---: | ---: | ---: |
+      | 25 DU | 24 | 20,86% |
+      | 48 DU | 20 | 21,12% |
+      | 68 DU | 17 | 21,21% |
+      | 87 DU | 9 | 20,78% |
+      | 106 DU | 4 | 20,66% |
+
+    - O padrão do app foi para 106 DU. Em 02/12 era 88 DU.
+  - **COE de referência em 03/12:** proteção de 100%, cap de 20%, participação resolvida para a margem de 1,5% a.a.,
+    custos padrão e spread de 100 bp. A última coluna de margem é a da participação da ajustada, medida na superfície
+    do dia.
+
+    | Prazo | Participação: ajustada | Participação: do dia | Margem alvo | Margem na superfície do dia | Vol strike; cap: ajustada | Vol strike; cap: do dia |
+    | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | 106 DU (padrão do app) | 58,88% | 60,59% | 0,63% | 0,75% | 21,27; 20,22 | 21,11; 21,13 |
+    | 108 DU | 59,53% | 61,29% | 0,64% | 0,76% | 21,27; 20,22 | 21,11; 21,13 |
+    | 252 DU | 97,28% | 103,52% | 1,50% | 2,06% | 22,40; 20,25 | 21,68; 21,13 |
+
+    - A superfície do dia saiu quase plana entre o strike e o cap. A ajustada tem o skew da forma: o cap vendido vale
+      menos, o call spread custa mais e a participação cai.
+  - **O código com 3 pontos repete a emulação de 03/12.** Nos 78 pregões até 02/12, a diferença é zero nas 12
+    medidas.
+    - Vol ATM em 252 DU: média de 24,05% e desvio da variação diária de 1,60 ponto.
+    - COE de 252 DU: desvio da variação diária de 1.529 R$ por milhão.
+    - B4 em 108 DU: resíduo de 12,3%, Spearman de 0,990 e KS de 0,065, na zona verde do FRTB.
+  - **O M5 fecha.** O merge do B2, do B4 e da superfície ajustada no `main` sai em 04/12/2026. O deploy espera o OK do
+    usuário.
 
 ### Fase C: estruturas de COE no motor
 
@@ -1479,8 +1533,8 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | M1 | Interface de produto e adaptadores (A1) | — | todos os adaptadores no mesmo número (no `main` em 30/11) |
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
-| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (passou em 01/12, na pasta real; falta o merge) |
-| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | zona verde do teste de atribuição de P&L do FRTB no histórico disponível (decidido em 02/12; passou: Spearman 0,988, KS 0,053) |
+| M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (no `main` e em produção em 01/12) |
+| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | zona verde do teste de atribuição de P&L do FRTB no histórico disponível (decidido em 02/12; passou: Spearman 0,990, KS 0,065, com o nível de 3 pontos; no `main` em 04/12) |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
 | M7 | Hedge e simulação do hedge (D) | M2 e M4 | testes de replicação verdes |
 | M8 | Livro e risco diário (E) | M5 e M7 | livro de teste marcado em rodadas seguidas |
