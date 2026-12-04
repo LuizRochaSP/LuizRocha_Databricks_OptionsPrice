@@ -123,11 +123,17 @@ class TestAjusteSorriso(unittest.TestCase):
         aj = ajustar_sorriso(s)
         self.assertEqual(aj.pontos[50 / 252.0], 1)
         self.assertAlmostEqual(aj.forma.b, B, places=10)  # o nível absorve o ponto: a forma não muda
+        # Com a regra de 3 pontos, ele nem é candidato.
         g = superficie_ajustada(s, aj)
+        self.assertEqual(g.attrs["fora_do_calendario"], [])
+        self.assertNotIn(50, g["tenor_bd"].tolist())
+        # Com nível de 1 ponto (a regra até 03/12/2026), a do calendário o tira.
+        g = superficie_ajustada(s, aj, min_pontos_nivel=1)
         self.assertEqual(g.attrs["fora_do_calendario"], [50])
         self.assertNotIn(50, g["tenor_bd"].tolist())
         # Sem a regra do calendário, ele fica.
-        self.assertIn(50, superficie_ajustada(s, aj, tolerancia_calendario=float("inf"))["tenor_bd"].tolist())
+        self.assertIn(50, superficie_ajustada(s, aj, min_pontos_nivel=1,
+                                              tolerancia_calendario=float("inf"))["tenor_bd"].tolist())
 
     def test_mediana_e_erros(self):
         m = forma_mediana([FormaSorriso(1.0, 10.0), FormaSorriso(3.0, 30.0), FormaSorriso(2.0, 20.0)])

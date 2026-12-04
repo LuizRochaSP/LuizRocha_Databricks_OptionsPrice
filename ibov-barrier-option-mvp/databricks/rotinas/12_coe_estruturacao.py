@@ -32,7 +32,7 @@
 # MAGIC superfície do dia tem um vencimento só, com 3 a 6 pontos de último negócio, e o cap costuma ficar além do último
 # MAGIC strike: a vol dos strikes do produto pulava e voltava no dia seguinte. A ajustada usa os pontos de todos os
 # MAGIC vencimentos do dia: vol = a(vencimento) + b·x + c·x², x = ln(K/F)/√T, com a forma (b, c) pela mediana dos
-# MAGIC últimos 20 pregões aprovados (`forma_recente`) e o nível de cada vencimento com pelo menos 1 ponto no dia. No
+# MAGIC últimos 20 pregões aprovados (`forma_recente`) e o nível de cada vencimento com pelo menos 3 pontos no dia. No
 # MAGIC histórico até 01/12/2026, ela cortou o resíduo da explicação do P&L de 49,5% para 12,3% e a oscilação diária
 # MAGIC do valor do COE de 2.786 para 936 R$ por milhão. A conferência com o 01 usa a superfície do dia, e a seção 3
 # MAGIC mostra a decomposição do mesmo termsheet nas duas superfícies.

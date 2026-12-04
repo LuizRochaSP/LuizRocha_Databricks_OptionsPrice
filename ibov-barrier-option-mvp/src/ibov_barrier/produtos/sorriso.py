@@ -11,16 +11,18 @@ ruído era metade do P&L diário do COE (B4).
     vol = a(vencimento) + b·x + c·x²,   x = ln(K/F) / √T,
 
 com a forma (b, c) comum aos vencimentos e só os pontos fora do dinheiro (quando a rodada traz o tipo). Cada ponto
-pesa pelo número de negócios no mínimo quadrado (as linhas vão multiplicadas por √negócios, com pelo menos 1). Uma segunda passada tira os pontos a mais de 3 desvios robustos do ajuste (pelo menos 3 pontos de vol). Com a
+pesa pelo número de negócios no mínimo quadrado (as linhas vão multiplicadas por √negócios, com pelo menos 1).
+Uma segunda passada tira os pontos a mais de 3 desvios robustos do ajuste (pelo menos 3 pontos de vol). Com a
 forma dada, só os níveis a(vencimento) são ajustados.
 
 **A regra do produto** usa a forma mediana dos últimos `JANELA_FORMA` pregões (o dia e os anteriores, sem olhar o
-futuro: `forma_mediana`) e o nível de cada vencimento com pelo menos 1 ponto no dia. `superficie_ajustada` troca os
-pontos de cada vencimento pela grade de k do ajuste (`GRADE_K`), dentro da faixa de x com dados no dia; fora dela, a
-regra de sempre da `SuperficieVol` (vol plana em k). Os vencimentos mais curtos que `MIN_DU_AJUSTE` ficam com os
-pontos do dia. Um vencimento cujo nível faz a variância total ATM (a²·T) cair mais de `TOLERANCIA_CALENDARIO` de um
-vencimento para o seguinte (arbitragem de calendário) sai, começando pelo que tem menos pontos: é o caso de um nível
-que vem de um ponto só, como o de 51 DU com 49% em 26/10/2026, entre 25% e 23% nos vizinhos.
+futuro: `forma_mediana`) e o nível de cada vencimento com pelo menos `MIN_PONTOS_NIVEL` (3) pontos no dia, a mesma
+exigência da superfície do dia. `superficie_ajustada` troca os pontos de cada vencimento pela grade de k do ajuste
+(`GRADE_K`), dentro da faixa de x com dados no dia; fora dela, a regra de sempre da `SuperficieVol` (vol plana em
+k). Os vencimentos mais curtos que `MIN_DU_AJUSTE` ficam com os pontos do dia. Um vencimento cujo nível faz a
+variância total ATM (a²·T) cair mais de `TOLERANCIA_CALENDARIO` de um vencimento para o seguinte (arbitragem de
+calendário) sai, começando pelo que tem menos pontos. Com o nível de 1 ponto, foi o caso do vencimento de 51 DU com
+49% em 26/10/2026, entre 25% e 23% nos vizinhos; com 3 pontos, ele já fica de fora.
 
 **Teste no histórico real** (02/12/2026, 77 pregões, COE de participação de 108 DU emitido a cada dia):
 
@@ -31,6 +33,18 @@ que vem de um ponto só, como o de 51 DU com 49% em 26/10/2026, entre 25% e 23% 
 
 A forma do dia, sem a mediana, varia demais (o b muda 0,06 por dia), e o resíduo só cai para 35%. O nível numa reta
 em √T não serve: num pregão de eleição, a estrutura a termo não é uma reta, e a vol a 107 DU pulou 19 pontos.
+
+**Nível com pelo menos 3 pontos** (03/12/2026, 78 pregões até 02/12). Com 1 ponto, o último vencimento do ajuste
+tinha menos de 3 pontos em 55 pregões (em 01/12, o de 132 DU era um negócio só), e era ele que dava a vol dos prazos
+mais longos. Com 3 pontos, depois do último vencimento com 3 pontos (90 DU na mediana) a vol fica plana em T:
+
+| Nível | Δvol ATM 252 DU: desvio | Δvalor COE 252 DU: desvio | B4 108 DU: resíduo | Spearman | KS |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Superfície do dia | 1,73 ponto | 9.301 R$ por milhão | — | — | — |
+| ≥ 1 ponto | 1,87 ponto | 2.130 R$ por milhão | 12,2% | 0,988 | 0,052 |
+| ≥ 3 pontos | 1,60 ponto | 1.529 R$ por milhão | 12,3% | 0,990 | 0,065 |
+
+A regra híbrida (≥ 1 ponto até o último vencimento com 3, nenhum depois) deu os mesmos números nos 78 pregões.
 """
 from __future__ import annotations
 
@@ -44,8 +58,8 @@ MIN_DU_AJUSTE = 10
 """Vencimentos mais curtos ficam fora do ajuste (e com os pontos do dia na superfície)."""
 JANELA_FORMA = 20
 """Pregões da forma mediana: o dia e os 19 anteriores."""
-MIN_PONTOS_NIVEL = 1
-"""Pontos do dia, depois da segunda passada, para um vencimento ter nível."""
+MIN_PONTOS_NIVEL = 3
+"""Pontos do dia, depois da segunda passada, para um vencimento ter nível (3 desde 03/12/2026; era 1)."""
 GRADE_K = np.round(np.arange(-0.30, 0.3001, 0.02), 4)
 """Os k = ln(K/F) da superfície ajustada, em cada vencimento (dentro da faixa de x com dados no dia)."""
 TOLERANCIA_CALENDARIO = 0.10

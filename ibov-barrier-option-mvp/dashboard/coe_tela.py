@@ -3,11 +3,11 @@
 O mercado é o da última rodada aprovada, com as mesmas regras do notebook 12 (o motor é o mesmo, copiado em
 ``dashboard/ibov_barrier``):
 
-- **Ibovespa:** a evidência ``VALIDATION_superficieVol_*`` aprovada mais recente (02) e o RESULTS dela (01), com o
-  SHA-256 conferido; curva DI, q(T) e superfície do RESULTS. A vol é a da superfície ajustada (B4, 02/12/2026): a
-  forma do sorriso pela mediana dos últimos 20 pregões aprovados (``forma_recente``) e o nível de cada vencimento do
-  dia. A tela mostra também a margem do mesmo termsheet com a superfície do dia. O prazo padrão continua o da
-  superfície do dia (o vencimento mais longo com pelo menos 3 pontos).
+- **Ibovespa:** a evidência ``VALIDATION_superficieVol_*`` aprovada da data de mercado mais recente (02) e o RESULTS
+  dela (01), com o SHA-256 conferido; curva DI, q(T) e superfície do RESULTS. A vol é a da superfície ajustada (B4,
+  02/12/2026): a forma do sorriso pela mediana dos últimos 20 pregões aprovados (``forma_recente``) e o nível de cada
+  vencimento do dia com pelo menos 3 pontos. A tela mostra também a margem do mesmo termsheet com a superfície do dia.
+  O prazo padrão continua o da superfície do dia (o vencimento mais longo com pelo menos 3 pontos).
 - **S&P 500 em reais (Quanto):** a ``VALIDATION_spx_superficie_*`` aprovada mais recente (11) e o RESULTS dela (07);
   câmbio, vol do câmbio e correlação do ``RESULTS_quanto_*`` do 09 da mesma data; a curva DI1 inteira do SPRD da
   B3 (notebook 00), lida da pasta ``data`` do Git folder de produção.
@@ -169,7 +169,7 @@ def carregar_ibov(pasta) -> MercadoCOE:
         proveniencia.update({k: v for k, v in info.items() if k != "forma_pulados"})
     except ValueError as exc:
         avisos.append(f"Superfície ajustada indisponível ({exc}); o preço usa a superfície do dia.")
-    # O prazo padrão é o da superfície do dia: na ajustada, um vencimento com 1 ponto já vira uma grade inteira.
+    # O prazo padrão é o da superfície do dia (o vencimento mais longo com pelo menos 3 pontos).
     return MercadoCOE("ibov", "IBOV", None, estado, proveniencia, tuple(avisos), _prazo_padrao(dia, "IBOV"),
                       _nota_prazo(dia, "IBOV"), estado_dia)
 
