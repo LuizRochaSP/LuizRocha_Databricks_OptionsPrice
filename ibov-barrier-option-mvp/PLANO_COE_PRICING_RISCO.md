@@ -1368,8 +1368,22 @@ $$
     - Vol ATM em 252 DU: média de 24,05% e desvio da variação diária de 1,60 ponto.
     - COE de 252 DU: desvio da variação diária de 1.529 R$ por milhão.
     - B4 em 108 DU: resíduo de 12,3%, Spearman de 0,990 e KS de 0,065, na zona verde do FRTB.
-  - **O M5 fecha.** O merge do B2, do B4 e da superfície ajustada no `main` sai em 04/12/2026. O deploy espera o OK do
-    usuário.
+  - **O M5 fecha.** O merge do B2, do B4 e da superfície ajustada no `main` saiu em 04/12/2026 (`cea3ecc`).
+- **Em produção desde 04/12/2026** (Genie, com o OK do usuário):
+  - **Os dois apps estavam parados desde as 03h46**, com a mensagem "App compute was stopped due to workspace or
+    account status". O start do `dashboard-renda-fixa` às 13h56 funcionou, ainda com o código antigo. O
+    `renda-fixa-publica` ficou parado.
+  - **A pasta de produção tinha uma alteração local sem commit:** o título de célula
+    `# DBTITLE 1,Fotografia de mercado e filtros` na célula do `MARKET_DATE` do notebook 01. Ele não existe em
+    nenhum commit, e o `cea3ecc` não muda o notebook 01. O Pull (`PATCH /api/2.0/repos`, às 18h56) manteve a linha.
+  - **O import de `ibov_barrier.risco`, o mesmo do notebook 03, foi conferido duas vezes** num processo separado:
+    antes do Pull, na pasta de teste, e depois, na pasta de produção.
+  - **Deploy:** `01f1f02dc0aa1e009303470a22f28ca9`, SUCCEEDED às 18h58 em 21 s, sem `Traceback` no log. O aviso
+    "Security scan failed" também apareceu no deployment do start e não bloqueou nenhum dos dois.
+  - **Depois do deploy, continuaram iguais:**
+    - os parâmetros dos notebooks 01, 02 e 03 (`None`);
+    - os agendamentos: 08h de segunda a sexta e 10h de terça a sábado;
+    - a pasta de teste, em `15b59b4`.
 
 ### Fase C: estruturas de COE no motor
 
@@ -1534,7 +1548,7 @@ derivada, feita pelo notebook `15_carga_tabelas.py`:
 | M2 | COE mínimo: título, composição, solver, notebook 12 (A2 a A6) | M1 | primeiro caso de ponta a ponta, decomposição conferida (no `main` em 30/11) |
 | M3 | Página de estruturação no app (A7) | M2 | AppTest no Streamlit 1.38 sem erro (no `main` e em produção em 01/12) |
 | M4 | Leitor do histórico, VaR com reprecificação e gregas do COE (B0, B1, B3) | M1 | testes verdes e comparação com o delta-gamma apresentada (no `main` e em produção em 01/12) |
-| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | zona verde do teste de atribuição de P&L do FRTB no histórico disponível (decidido em 02/12; passou: Spearman 0,990, KS 0,065, com o nível de 3 pontos; no `main` em 04/12) |
+| M5 | Fatores conjuntos e explicação do P&L (B2, B4) | M4 | zona verde do teste de atribuição de P&L do FRTB no histórico disponível (decidido em 02/12; passou: Spearman 0,990, KS 0,065, com o nível de 3 pontos; no `main` e em produção em 04/12) |
 | M6 | Estruturas de COE (C1 a C6) | M1 | cada estrutura com referência independente verde |
 | M7 | Hedge e simulação do hedge (D) | M2 e M4 | testes de replicação verdes |
 | M8 | Livro e risco diário (E) | M5 e M7 | livro de teste marcado em rodadas seguidas |
