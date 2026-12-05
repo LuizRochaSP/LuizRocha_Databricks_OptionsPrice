@@ -49,7 +49,7 @@ import numpy as np
 
 from ibov_barrier.coe.titulo import Titulo
 from ibov_barrier.produtos.adaptadores import CallSpread, Quanto, Vanilla
-from ibov_barrier.produtos.base import Carteira, Composicao, Fluxo, Observacao
+from ibov_barrier.produtos.base import Carteira, Composicao, Fluxo, Observacao, Produto
 from ibov_barrier.produtos.mercado import DU_ANO, EstadoMercado, Numero
 
 _DIRECOES = {"alta", "baixa"}
@@ -182,6 +182,23 @@ class TermsheetBase:
     def nivel_observado(self) -> float | None:
         """Nível que a observação do vencimento registra (o strike, nas estruturas com strike)."""
         return None
+
+    # O que a estrutura pode trocar: o padrão é o principal protegido pago no vencimento. O autocall (C1) paga o
+    # principal na data do resgate e não tem payoff europeu.
+    def titulo(self) -> Produto:
+        """Perna de título: nominal × proteção no vencimento, descontado na curva do emissor."""
+        return Titulo(vencimento=self.vencimento, principal=self.nominal * self.protecao, moeda=self.moeda)
+
+    def payoff(self, finais: Mapping[str, np.ndarray]) -> np.ndarray:
+        """Pagamento total no vencimento, em R$: principal protegido + pacote de opções."""
+        return self.nominal * self.protecao + self.payoff_opcoes(finais)
+
+    def fluxos(self) -> tuple[Fluxo, ...]:
+        return (Fluxo(self.vencimento, self.nominal * self.protecao, "principal protegido", self.moeda),
+                Fluxo(self.vencimento, None, f"rendimento das opções ({self.descricao()})", self.moeda))
+
+    def observacoes(self) -> tuple[Observacao, ...]:
+        return (Observacao(self.vencimento, self.vencimento, "vencimento", self.nivel_observado(), self.ativo),)
 
     def _liquidacao(self) -> Quanto | None:
         """O `Quanto` das opções (câmbio fixo 1: a quantidade já está em reais por ponto) ou `None`."""
@@ -416,12 +433,12 @@ class COE(Composicao):
     def vencimento(self) -> float:
         return self.termsheet.vencimento
 
-    def titulo(self) -> Titulo:
-        """Perna de título: nominal × proteção no vencimento, descontado na curva do emissor."""
-        ts = self.termsheet
-        return Titulo(vencimento=ts.vencimento, principal=ts.nominal * ts.protecao, moeda=ts.moeda)
+    def titulo(self) -> Produto:
+        """Perna de título, como o termsheet a define: na maioria das estruturas, nominal × proteção no vencimento,
+        descontado na curva do emissor (`Titulo`); no autocall, o nominal na data do resgate."""
+        return self.termsheet.titulo()
 
-    def opcoes(self) -> Carteira:
+    def opcoes(self) -> Produto:
         return self.termsheet.opcoes()
 
     def pernas(self) -> Carteira:
@@ -432,21 +449,18 @@ class COE(Composicao):
         return self.pernas().valor(estado)
 
     def payoff(self, finais: Mapping[str, np.ndarray]) -> np.ndarray:
-        """Pagamento no vencimento, em R$, escrito direto do termsheet (sem passar pelos adaptadores)."""
-        ts = self.termsheet
-        return ts.nominal * ts.protecao + ts.payoff_opcoes(finais)
+        """Pagamento no vencimento, em R$, escrito direto do termsheet (sem passar pelos adaptadores). Estruturas
+        sem payoff europeu (o autocall) levantam `TypeError`."""
+        return self.termsheet.payoff(finais)
 
     def subjacentes(self) -> tuple[str, ...]:
         return (self.termsheet.ativo,)
 
     def fluxos(self) -> tuple[Fluxo, ...]:
-        ts = self.termsheet
-        return (Fluxo(ts.vencimento, ts.nominal * ts.protecao, "principal protegido", ts.moeda),
-                Fluxo(ts.vencimento, None, f"rendimento das opções ({ts.descricao()})", ts.moeda))
+        return self.termsheet.fluxos()
 
     def observacoes(self) -> tuple[Observacao, ...]:
-        ts = self.termsheet
-        return (Observacao(ts.vencimento, ts.vencimento, "vencimento", ts.nivel_observado(), ts.ativo),)
+        return self.termsheet.observacoes()
 
     def decompor(self, estado: EstadoMercado, *, preco_emissao: float = 1.0, custo_distribuicao: float = 0.0,
                  custo_operacional: float = 0.0, reservas: float = 0.0) -> Decomposicao:

@@ -1421,6 +1421,49 @@ $$
 
 **Pronto quando (cada estrutura):** referência independente verde, solver funcionando e entrada no catálogo.
 
+**Andamento do M6 (começou em 05/12/2026)**
+- **Ordem:**
+  1. C1, o autocall: é a estrutura nova mais vendida e a que mais muda a composição do COE;
+  2. C4, as estruturas que já têm pricer;
+  3. C2, a média;
+  4. C3, o worst-of;
+  5. C5, a vol de prazo longo, com a reserva de modelo das estruturas de trajetória;
+  6. C6, o catálogo, o notebook 12 e a página do app.
+- **C1 no motor em 05/12** (`coe/autocall.py`, 19 testes em `tests/test_coe_autocall.py`):
+  - **Termos:**
+    - datas de observação em DU/252;
+    - gatilho com degrau opcional;
+    - cupom em taxa simples ao ano, com ou sem memória;
+    - barreira do cupom opcional (Phoenix);
+    - abaixo da barreira de proteção, no vencimento, o investidor recebe nominal × max(R, proteção). A barreira
+      padrão é 100%.
+  - **Composição:** o autocall é nota de funding mais derivativo.
+    - O título é o nominal pago na data do resgate, descontado na curva do emissor. O resgate antecipado encurta o
+      funding.
+    - As opções são os cupons menos a perda abaixo da barreira, na curva livre de risco.
+    - O `COE` passou a pedir ao termsheet a perna de título, os fluxos, as observações e o payoff. A `Participacao`
+      continua com o mesmo número.
+  - **Monte Carlo:**
+    - passos exatos só nas datas de observação;
+    - variáveis antitéticas;
+    - a mesma semente em todo cenário, para as gregas e o solver;
+    - o último passo pela esperança condicional (put e digital de Black a partir da penúltima observação). Sem
+      isso, a margem anda aos saltos na barreira de proteção, e o solver não a acha.
+    - Com 100 mil caminhos e 4 observações, uma avaliação leva cerca de 20 ms.
+  - **Vol:** Black com estrutura a termo num nível de strike só, por padrão o do dinheiro. O sorriso não entra. No
+    Ibovespa, a put da barreira vale mais com a vol do nível da barreira. A diferença e a vol local ficam para a
+    reserva de modelo do C5.
+  - **Referências independentes, verdes:**
+    - gatilho inalcançável: título + perda europeia em fórmula fechada, também no S&P 500 em reais;
+    - gatilho zero: resgate certo na primeira observação, sem ruído;
+    - uma observação só: digital mais perda, igual à fórmula;
+    - Phoenix sem memória: soma de digitais com a vol de cada prazo;
+    - Monte Carlo independente com passos diários e payoff caminho a caminho, em três termsheets, dentro de 4
+      erros-padrão.
+  - **Solver:** cupom por solução direta (a margem é afim nele) e barreira de proteção por busca de raiz. O gatilho
+    fica de fora: nas observações antes do vencimento, cada caminho que o cruza muda a margem aos saltos.
+  - **Falta para o C1 fechar:** a entrada no catálogo e a página (C6), e a rodada com dados reais pela Genie.
+
 ### Fase D: hedge e simulação do hedge
 
 **D1. Instrumentos de hedge (`hedge/instrumentos.py`)**
