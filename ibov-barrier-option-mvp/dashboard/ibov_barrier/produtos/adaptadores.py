@@ -11,13 +11,19 @@ prazo restante, monta os argumentos do pricer original e devolve o mesmo número
 | `Digital` | `analytical._bs_digital` | numpy, fórmula fechada |
 | `BarreiraSimples` | `pricing_extensions.price_single_barrier` (com rebate) | Monte Carlo, um cenário por vez |
 | `OneTouch`, `NoTouch` | `pricing_extensions.price_one_touch` / `price_no_touch` | Monte Carlo, um cenário por vez |
+| `DuplaNoTouch` | `pricing_extensions.price_double_no_touch` | Monte Carlo, um cenário por vez |
+| `RangeAccrual` | `pricing_extensions.range_accrual_analytical` | numpy, fórmula fechada |
 | qualquer um com `quanto=Quanto(...)` | `pricing_quanto.price_quanto_vanilla` / `quanto_market_data` | idem |
 
-**Vol usada.** Opções com strike: a vol no strike. Toques (sem strike): a vol na barreira.
+**Vol usada.** Opções com strike: a vol no strike. Toques (sem strike): a vol na barreira. Dupla barreira e range
+accrual: a vol no meio geométrico do túnel, sqrt(L × U) (ou no único limite, se o outro não existe). É um processo
+só para as duas barreiras; a diferença para a vol de cada barreira é risco de modelo (etapa C5).
 
 **Prazo.** `vencimento` é contado da data de referência (anos, na convenção do ativo); o prazo restante é
 `vencimento - estado.tempo`. Vencido, o produto europeu vale o payoff no spot; o dependente de trajetória
-levanta erro, porque o valor depende de um histórico que o estado não guarda.
+levanta erro, porque o valor depende de um histórico que o estado não guarda. Com tempo decorrido, o dependente de
+trajetória vale como se nada tivesse acontecido até ali (barreira não tocada); no range accrual, entram só as
+observações que faltam, e o que já acumulou fica fora, como um cupom já pago.
 
 **Quanto.** Ativo em moeda estrangeira (S&P 500 em USD) pago em BRL. O drift do ativo ganha o ajuste
 -rho sigma_S sigma_X e o desconto é na curva BRL, a mesma conta do `quanto_market_data`. Payoffs em pontos
@@ -34,7 +40,12 @@ import numpy as np
 from scipy.stats import norm
 
 from ibov_barrier.pricing import BarrierContract, MarketData, PriceResult
-from ibov_barrier.pricing_extensions import price_no_touch, price_one_touch, price_single_barrier
+from ibov_barrier.pricing_extensions import (
+    price_double_no_touch,
+    price_no_touch,
+    price_one_touch,
+    price_single_barrier,
+)
 from ibov_barrier.produtos.base import Composicao, Fluxo, Observacao, por_cenario, saida
 from ibov_barrier.produtos.mercado import EstadoMercado, Numero
 
@@ -405,3 +416,128 @@ class NoTouch(OneTouch):
 
     def _pricer(self):
         return price_no_touch
+
+
+def _nivel_tunel(inferior: float | None, superior: float | None) -> float:
+    """Nível em que a vol de um túnel é lida: o meio geométrico, ou o único limite que existe."""
+    if inferior is None:
+        return float(superior)
+    if superior is None:
+        return float(inferior)
+    return sqrt(inferior * superior)
+
+
+@dataclass(frozen=True, kw_only=True)
+class DuplaNoTouch(_MonteCarlo):
+    """Paga `pagamento` no vencimento se o ativo NUNCA sair do túnel (inferior, superior). Adapta
+    `price_double_no_touch`.
+
+    O `pagamento` está na moeda de liquidação (BRL no Quanto, sem conversão). A vol é lida no meio geométrico do
+    túnel.
+    """
+
+    ativo: str
+    inferior: float
+    superior: float
+    vencimento: float
+    pagamento: float = 1.0
+    quanto: Quanto | None = None
+
+    def __post_init__(self):
+        _validar_comum(self.ativo, self.vencimento, self.inferior, self.superior)
+        if self.inferior >= self.superior:
+            raise ValueError("inferior deve ficar abaixo de superior")
+        if not np.isfinite(self.pagamento) or self.pagamento <= 0:
+            raise ValueError("pagamento deve ser positivo")
+        self._validar_mc()
+
+    def resultado(self, estado: EstadoMercado) -> PriceResult:
+        prazo = self._prazo(estado)
+        p = _parametros(estado, self.ativo, _nivel_tunel(self.inferior, self.superior), prazo, self.quanto)
+        return price_double_no_touch(
+            _market_data(p), lower=self.inferior, upper=self.superior, maturity=prazo, payout=self.pagamento,
+            **self._kwargs_mc(),
+        )
+
+    def subjacentes(self) -> tuple[str, ...]:
+        return (self.ativo,)
+
+    def fluxos(self) -> tuple[Fluxo, ...]:
+        return (Fluxo(self.vencimento, None,
+                      f"dupla no-touch {self.ativo} {self.inferior:g}/{self.superior:g}"),)
+
+    def observacoes(self) -> tuple[Observacao, ...]:
+        return (Observacao(0.0, self.vencimento, "toque_continuo", self.inferior, self.ativo),
+                Observacao(0.0, self.vencimento, "toque_continuo", self.superior, self.ativo))
+
+
+@dataclass(frozen=True)
+class RangeAccrual(Composicao):
+    """Paga no vencimento `pagamento` × (observações com inferior <= S <= superior) / `observacoes`.
+
+    Adapta `range_accrual_analytical` (linearidade da esperança: a fração esperada é a média das probabilidades de
+    cada observação estar no túnel). As observações ficam em t_i = i × vencimento / `observacoes`, i = 1..N; com
+    acúmulo diário, `observacoes` = dias úteis do prazo. Um dos limites pode faltar (`None`): só piso ou só teto.
+
+    O `pagamento` está na moeda de liquidação (BRL no Quanto, sem conversão). A vol é lida no meio geométrico do
+    túnel. Com tempo decorrido, entram só as observações que faltam (o já acumulado é histórico).
+    """
+
+    ativo: str
+    inferior: float | None
+    superior: float | None
+    vencimento: float
+    observacoes_n: int
+    pagamento: float = 1.0
+    quanto: Quanto | None = None
+
+    def __post_init__(self):
+        if not self.ativo:
+            raise ValueError("ativo não informado")
+        if not np.isfinite(self.vencimento) or self.vencimento <= 0:
+            raise ValueError("vencimento deve ser positivo")
+        if self.inferior is None and self.superior is None:
+            raise ValueError("informe pelo menos um limite do túnel")
+        for nome, nivel in (("inferior", self.inferior), ("superior", self.superior)):
+            if nivel is not None and (not np.isfinite(nivel) or nivel <= 0):
+                raise ValueError(f"{nome} deve ser positivo")
+        if self.inferior is not None and self.superior is not None and self.inferior >= self.superior:
+            raise ValueError("inferior deve ficar abaixo de superior")
+        if int(self.observacoes_n) != self.observacoes_n or self.observacoes_n < 1:
+            raise ValueError("observacoes_n deve ser um inteiro >= 1")
+        if not np.isfinite(self.pagamento):
+            raise ValueError("pagamento deve ser finito")
+
+    def tempos(self) -> np.ndarray:
+        """Datas das observações, em anos desde a data de referência."""
+        n = int(self.observacoes_n)
+        return self.vencimento * np.arange(1, n + 1) / n
+
+    def valor(self, estado: EstadoMercado) -> Numero:
+        prazo = self.vencimento - estado.tempo
+        if prazo <= 0:
+            raise ValueError("range accrual vencido: o valor depende do histórico")
+        p = _parametros(estado, self.ativo, _nivel_tunel(self.inferior, self.superior), prazo, self.quanto)
+        # Mesma conta do `range_accrual_analytical`, vetorizada nos cenários e com as observações que faltam.
+        t = self.tempos() - estado.tempo
+        t = t[t > 1e-12][:, None]
+        s, r, q, v = (np.asarray(x, dtype=float)[None, ...] for x in (p.spot, p.taxa, p.dividendos, p.vol))
+        mu = r - q - 0.5 * v**2
+        escala = v * np.sqrt(t)
+
+        def cdf(nivel):
+            return norm.cdf((np.log(nivel / s) - mu * t) / escala)
+
+        dentro = (1.0 if self.superior is None else cdf(self.superior)) - (
+            0.0 if self.inferior is None else cdf(self.inferior))
+        fracao = np.sum(dentro, axis=0) / int(self.observacoes_n)
+        return saida(self.pagamento * np.exp(-np.asarray(p.taxa, dtype=float) * prazo) * fracao, estado)
+
+    def subjacentes(self) -> tuple[str, ...]:
+        return (self.ativo,)
+
+    def fluxos(self) -> tuple[Fluxo, ...]:
+        return (Fluxo(self.vencimento, None, f"range accrual {self.ativo} {self.inferior}/{self.superior}"),)
+
+    def observacoes(self) -> tuple[Observacao, ...]:
+        return tuple(Observacao(float(t), float(t), "fixing_intervalo", None, self.ativo) for t in self.tempos())

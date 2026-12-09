@@ -16,7 +16,15 @@ from scipy.stats import norm
 from ibov_barrier.analytical import _bs_digital, price_down_and_out_call_analytical
 from ibov_barrier.pricing import BarrierContract, MarketData, black_scholes_call, price_down_and_out_call
 from ibov_barrier.pricing_barriers import _black_scholes_put_by_parity
-from ibov_barrier.pricing_extensions import price_no_touch, price_one_touch, price_single_barrier
+from ibov_barrier.pricing_extensions import (
+    double_no_touch_probability_analytical,
+    price_double_no_touch,
+    price_no_touch,
+    price_one_touch,
+    price_range_accrual,
+    price_single_barrier,
+    range_accrual_analytical,
+)
 from ibov_barrier.pricing_quanto import QuantoMarket, price_quanto_vanilla, quanto_market_data
 from ibov_barrier.produtos import (
     BarreiraSimples,
@@ -25,6 +33,7 @@ from ibov_barrier.produtos import (
     CurvaDI,
     CurvaPlana,
     Digital,
+    DuplaNoTouch,
     EstadoMercado,
     MercadoAtivo,
     MercadoCambio,
@@ -32,6 +41,7 @@ from ibov_barrier.produtos import (
     OneTouch,
     Produto,
     Quanto,
+    RangeAccrual,
     Vanilla,
     gregas,
 )
@@ -404,6 +414,97 @@ class TestToques(unittest.TestCase):
         esperado = price_one_touch(md, BarrierContract(115_000.0, 115_000.0, 0.5), direction="down", payout=1.0,
                                    **MC_PRICER)
         self.assertEqual(ot.valor(e), esperado.price)
+
+
+class TestDuplaNoTouch(unittest.TestCase):
+    """Dupla no-touch (etapa C4): mesmo número que `price_double_no_touch`, com a vol no meio geométrico do túnel."""
+
+    def setUp(self):
+        self.sorriso = lambda k, t: 0.20 + 0.3 * (1.0 - k / 130_000.0)  # noqa: E731
+        self.e = EstadoMercado(ativos={"IBOV": MercadoAtivo(spot=130_000.0, vol=self.sorriso, dividendos=0.03)},
+                               curvas={"BRL": CurvaPlana(0.13)})
+
+    def test_mesmo_numero(self):
+        for monitoramento in ("discrete", "brownian_bridge"):
+            with self.subTest(monitoramento=monitoramento):
+                produto = DuplaNoTouch(ativo="IBOV", inferior=110_000.0, superior=150_000.0, vencimento=0.5,
+                                       pagamento=100.0, monitoramento=monitoramento, **MC)
+                vol = self.sorriso(sqrt(110_000.0 * 150_000.0), 0.5)
+                esperado = price_double_no_touch(_md(130_000.0, 0.13, 0.03, vol), lower=110_000.0, upper=150_000.0,
+                                                 maturity=0.5, payout=100.0, monitoring=monitoramento, **MC_PRICER)
+                self.assertEqual(produto.resultado(self.e), esperado)
+                self.assertEqual(produto.valor(self.e), esperado.price)
+
+    def test_contra_serie_de_fourier(self):
+        e = EstadoMercado.simples(spot=130_000.0, taxa=0.13, vol=0.22, dividendos=0.03)
+        produto = DuplaNoTouch(ativo="IBOV", inferior=110_000.0, superior=150_000.0, vencimento=0.5,
+                               caminhos=60_000, passos=50, semente=3)
+        res = produto.resultado(e)
+        referencia = exp(-0.13 * 0.5) * double_no_touch_probability_analytical(
+            130_000.0, 110_000.0, 150_000.0, 0.5, 0.13, 0.03, 0.22)
+        self.assertLessEqual(abs(res.price - referencia), 4 * res.standard_error)
+
+    def test_fora_do_tunel_vale_zero_e_quanto(self):
+        produto = DuplaNoTouch(ativo="IBOV", inferior=110_000.0, superior=150_000.0, vencimento=0.5, **MC)
+        self.assertEqual(produto.valor(self.e.com_spot("IBOV", 160_000.0)), 0.0)
+        quanto = DuplaNoTouch(ativo="SPX", inferior=6_300.0, superior=7_700.0, vencimento=1.0, pagamento=10.0,
+                              quanto=Quanto("USDBRL"), **MC)
+        esperado = price_double_no_touch(quanto_market_data(_quanto_market()), lower=6_300.0, upper=7_700.0,
+                                         maturity=1.0, payout=10.0, **MC_PRICER)
+        self.assertAlmostEqual(quanto.valor(_estado_quanto()), esperado.price, delta=1e-12 * 10.0)
+
+    def test_validacao_e_metadados(self):
+        with self.assertRaises(ValueError):
+            DuplaNoTouch(ativo="IBOV", inferior=150_000.0, superior=110_000.0, vencimento=0.5)
+        with self.assertRaises(ValueError):
+            DuplaNoTouch(ativo="IBOV", inferior=110_000.0, superior=150_000.0, vencimento=0.5, pagamento=0.0)
+        produto = DuplaNoTouch(ativo="IBOV", inferior=110_000.0, superior=150_000.0, vencimento=0.5)
+        self.assertEqual([o.nivel for o in produto.observacoes()], [110_000.0, 150_000.0])
+        self.assertFalse(hasattr(produto, "payoff"))
+
+
+class TestRangeAccrual(unittest.TestCase):
+    """Range accrual (etapa C4): mesmo número que `range_accrual_analytical`; Monte Carlo do pricer como referência."""
+
+    def setUp(self):
+        self.e = EstadoMercado.simples(spot=130_000.0, taxa=0.13, vol=0.22, dividendos=0.03)
+        self.md = _md(130_000.0, 0.13, 0.03, 0.22)
+
+    def test_mesmo_numero(self):
+        for inferior, superior in ((110_000.0, 150_000.0), (None, 140_000.0), (120_000.0, None)):
+            with self.subTest(inferior=inferior, superior=superior):
+                produto = RangeAccrual("IBOV", inferior, superior, 1.0, 252, pagamento=1_000.0)
+                esperado = range_accrual_analytical(self.md, 1.0, lower=inferior, upper=superior, notional=1_000.0,
+                                                    observations=252)
+                self.assertAlmostEqual(produto.valor(self.e), esperado, delta=1e-12 * 1_000.0)
+
+    def test_contra_monte_carlo_do_pricer(self):
+        produto = RangeAccrual("IBOV", 115_000.0, 145_000.0, 0.5, 126, pagamento=1_000.0)
+        mc = price_range_accrual(self.md, 0.5, lower=115_000.0, upper=145_000.0, notional=1_000.0, paths=20_000,
+                                 steps=126, seed=5)
+        self.assertLessEqual(abs(produto.valor(self.e) - mc.price), 4 * mc.standard_error)
+
+    def test_vetorial_igual_ao_escalar(self):
+        produto = RangeAccrual("IBOV", 115_000.0, 145_000.0, 0.5, 126)
+        ev = self.e.com_spot("IBOV", np.array([120_000.0, 130_000.0, 150_000.0]))
+        np.testing.assert_allclose(produto.valor(ev), [produto.valor(c) for c in ev.cenarios()], rtol=1e-13)
+
+    def test_tempo_decorrido_conta_so_as_observacoes_que_faltam(self):
+        produto = RangeAccrual("IBOV", 115_000.0, 145_000.0, 1.0, 4, pagamento=1.0)
+        # Passada a primeira observação (t = 0,25), sobram três, cada uma valendo 1/4 do pagamento.
+        restante = range_accrual_analytical(self.md, 0.75, lower=115_000.0, upper=145_000.0, notional=1.0,
+                                            observations=3)
+        self.assertAlmostEqual(produto.valor(self.e.avancar(0.25)), 0.75 * restante, places=12)
+        with self.assertRaisesRegex(ValueError, "vencido"):
+            produto.valor(self.e.com_tempo(1.0))
+
+    def test_validacao(self):
+        with self.assertRaises(ValueError):
+            RangeAccrual("IBOV", None, None, 1.0, 252)
+        with self.assertRaises(ValueError):
+            RangeAccrual("IBOV", 150_000.0, 110_000.0, 1.0, 252)
+        with self.assertRaises(ValueError):
+            RangeAccrual("IBOV", 110_000.0, 150_000.0, 1.0, 0)
 
 
 # ------------------------------------------------------------------------------------------- quanto

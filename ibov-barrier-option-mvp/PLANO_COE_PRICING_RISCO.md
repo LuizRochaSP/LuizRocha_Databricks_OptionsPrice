@@ -1463,6 +1463,38 @@ $$
   - **Solver:** cupom por solução direta (a margem é afim nele) e barreira de proteção por busca de raiz. O gatilho
     fica de fora: nas observações antes do vencimento, cada caminho que o cruza muda a margem aos saltos.
   - **Falta para o C1 fechar:** a entrada no catálogo e a página (C6), e a rodada com dados reais pela Genie.
+- **C4 no motor em 08/12** (`coe/barreiras.py`, 24 testes em `tests/test_coe_barreiras.py`; mais 9 em
+  `tests/test_produtos.py` para os adaptadores novos):
+  - **Adaptadores novos (A1):**
+    - `DuplaNoTouch`, sobre o `price_double_no_touch`;
+    - `RangeAccrual`, sobre o `range_accrual_analytical`, vetorizado nos cenários.
+    - Os dois leem a vol no meio geométrico do túnel.
+  - **Tubarão (`Tubarao`):** participação na alta até a barreira, com rebate se ela for tocada. A observação da
+    barreira pode ser diária (Monte Carlo discreto, um passo por DU), contínua (ponte browniana, um passo por semana)
+    ou só no vencimento (fórmula fechada: call spread mais digital). É um Monte Carlo só, com a vol do strike: a morte
+    da call e o rebate vêm do mesmo processo.
+  - **Cupom digital (`CupomDigital`):** cupom fixo se o subjacente terminar acima ou abaixo do nível (digital), se o
+    tocar (one-touch) ou se nunca o tocar (no-touch).
+  - **Intervalo (`Intervalo`):** cupom se o subjacente nunca sair do túnel (dupla no-touch) ou proporcional aos dias
+    dentro dele (range accrual diário).
+  - **Cupom:** fração do nominal no prazo todo (`cupom_ao_ano` dá a taxa simples).
+  - **S&P 500 em reais:** as três aceitam `quanto="USDBRL"`.
+  - **"Mesmo número":** o pacote de cada termsheet é o pricer original vezes a quantidade, também no Quanto, contra o
+    `quanto_market_data` do Desk.
+  - **Referências independentes, verdes:**
+    - tubarão contínuo contra Reiner-Rubinstein mais o rebate × P(tocar);
+    - tubarão diário contra um Monte Carlo independente, caminho a caminho;
+    - tubarão no vencimento contra a integral do payoff na lognormal;
+    - toques contra a probabilidade de toque em fórmula fechada;
+    - dupla no-touch contra a série de Fourier;
+    - range accrual contra o Monte Carlo do pricer.
+  - **Solver:**
+    - participação, rebate, cupom e proteção por solução direta: a margem é afim neles, com a mesma semente;
+    - a barreira do tubarão europeu e o nível da digital europeia por busca de raiz;
+    - nas variantes com toque, o nível fica de fora, pelo mesmo motivo do gatilho do autocall.
+  - **Custo:** com 50 mil caminhos, o tubarão diário de 2 anos leva cerca de 0,6 s por avaliação, e o contínuo,
+    cerca de 0,3 s.
+  - **Falta para o C4 fechar:** a entrada no catálogo e a página (C6), e a rodada com dados reais pela Genie.
 
 ### Fase D: hedge e simulação do hedge
 

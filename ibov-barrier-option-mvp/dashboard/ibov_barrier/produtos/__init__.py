@@ -8,9 +8,11 @@ from ibov_barrier.produtos.adaptadores import (
     BarreiraSimples,
     CallSpread,
     Digital,
+    DuplaNoTouch,
     NoTouch,
     OneTouch,
     Quanto,
+    RangeAccrual,
     Vanilla,
     black_scholes,
     digital_cash,
@@ -65,6 +67,7 @@ from ibov_barrier.produtos.rodada_spx import (
 
 __all__ = [
     "BarreiraSimples", "CallSpread", "Carteira", "Composicao", "Curva", "CurvaChocada", "CurvaDI", "CurvaPlana", "Digital",
+    "DuplaNoTouch", "RangeAccrual",
     "EstadoMercado", "Fluxo", "Gregas", "MercadoAtivo", "MercadoCambio", "NoTouch", "Observacao", "OneTouch",
     "Pasta", "PastaLocal", "Produto", "Quanto", "Rodada", "SuperficieVol", "Vanilla", "Vencimento", "black_scholes",
     "como_pasta", "conferir_referencia", "digital_cash", "dv01_por_vertice", "estado_ibov", "gregas", "prazo_por_cobertura",
