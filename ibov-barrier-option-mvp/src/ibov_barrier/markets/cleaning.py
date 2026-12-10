@@ -47,7 +47,14 @@ class CleaningConfig:
     min_points_per_expiry: int = 3
 
 
-SPX_CLEANING = CleaningConfig()
+SPX_CLEANING = CleaningConfig(
+    # arb_tolerance recalibrada de 0.05 para 0.25 pt em 2026-12-10 (incidente ThetaData 09/12):
+    # o EOD veio com duas fontes de cotação intercaladas, mids discordando ~±0,3 pt entre strikes
+    # vizinhos; com 0,05 pt o corte de vertical/butterfly removia ~37% das cotações OTM e o gate
+    # de validação (>30%) reprovava o dia. 0,25 pt absorve o ruído de microestrutura da
+    # consolidação e mantém a remoção de violações reais (nos testes: 1,5-3,0 pt).
+    arb_tolerance=0.25,
+)
 
 
 # --------------------------------------------------------------------------- estágio 1
